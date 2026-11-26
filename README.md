@@ -1,5 +1,7 @@
 # Group 02 Running Skeleton
 
+**Repository:** `seng_491_team02`
+
 **Project:** AI-Based Anomaly Detection and LLM-Assisted Incident Assessment for Cyber Security: A Hybrid, Explainable Security Operations Framework  
 **Team:** Mert Bursalıoğlu, Zeynep Nur Karabay, Yusuf Ali Mertyürek, Semih Utku Canverdi  
 **Advisor:** Asst. Prof. Dr. Ayşe Nurdan Saran
