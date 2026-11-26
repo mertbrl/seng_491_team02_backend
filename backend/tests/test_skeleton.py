@@ -15,19 +15,26 @@ def test_health_endpoint():
 
 
 def test_ingest_alert_returns_score_and_explanation():
+    login = client.post("/auth/login", json={"username": "analyst", "password": "analyst123"})
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
     payload = {
         "host": "intranet-02",
         "source_tool": "Wazuh",
         "rule_description": "Multiple SSH login failures",
         "risk_score": 0.91,
     }
-    res = client.post("/api/v1/alerts", json=payload)
+    res = client.post("/alerts", json=payload, headers=headers)
     assert res.status_code == 201
     data = res.json()
     assert data["route_path"] == "ML"
     assert data["explanation"]["verification_status"] == "verified"
     assert len(data["explanation"]["evidence"]) >= 1
 
-    fb = client.post("/api/v1/feedback", json={"event_id": data["event_id"], "verdict": "true_positive"})
+    listing = client.get("/alerts?page=1&page_size=50", headers=headers)
+    assert listing.status_code == 200
+    assert any(item["event_id"] == data["event_id"] for item in listing.json()["items"])
+
+    fb = client.post("/feedback", json={"event_id": data["event_id"], "verdict": "true_positive"}, headers=headers)
     assert fb.status_code == 200
     assert fb.json()["review_status"] == "true_positive"

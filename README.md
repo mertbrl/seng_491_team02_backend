@@ -1,48 +1,16 @@
-# Group 02 Running Skeleton
+# Group 02 SOC Alert-Triage Skeleton
 
-**Repository:** `seng_491_team02`
+An end-to-end demonstration of the Group 02 alert-triage design. A React analyst page signs in, submits and filters alerts, reads incident/explanation details, and records analyst feedback. FastAPI validates requests and stores alerts, sessions, feedback, jobs, reports and configuration in SQLite.
 
-**Project:** AI-Based Anomaly Detection and LLM-Assisted Incident Assessment for Cyber Security: A Hybrid, Explainable Security Operations Framework  
-**Team:** Mert Bursalıoğlu, Zeynep Nur Karabay, Yusuf Ali Mertyürek, Semih Utku Canverdi  
-**Advisor:** Asst. Prof. Dr. Ayşe Nurdan Saran
-
-## What this skeleton demonstrates
-
-This is a small end-to-end slice of the SOC alert-triage system. The React page sends an alert to the FastAPI service, the service assigns an ML or NLP route based on the risk threshold, saves the alert and its structured explanation in SQLite, and returns the saved record for display. An analyst can submit a triage verdict, which is also persisted.
-
-The score and explanation are deterministic demonstration stubs. They do not call a trained machine-learning model or a live language model.
-
-## Components and API
-
-| Component | Responsibility |
-| --- | --- |
-| `frontend/` | React 18 + Vite alert form, alert list, explanation and feedback controls |
-| `backend/` | FastAPI validation, routing decision, explanation stub and feedback endpoint |
-| SQLite | Persists seeded and submitted alerts; Docker Compose stores it in a named volume |
-
-| Method | Endpoint | Purpose |
-| --- | --- | --- |
-| `GET` | `/health` | Backend and database status |
-| `GET` | `/api/v1/alerts` | List recent alerts; optional `?path=ML` or `?path=NLP` filter |
-| `POST` | `/api/v1/alerts` | Validate and persist an alert, route it and return its explanation |
-| `GET` | `/api/v1/alerts/{event_id}` | Read one persisted alert |
-| `POST` | `/api/v1/feedback` | Persist an analyst verdict for an alert |
-
-The API documentation is available at `http://localhost:8000/docs` while the backend is running.
-
-## Prerequisites
-
-- Python 3.11 or newer
-- Node.js 18 or newer and npm
-- Optional: Docker Desktop with Docker Compose v2
+Risk scoring, natural-language classification, model training, evaluation and LLM explanations are deterministic placeholders in this running skeleton. Admin training/import/evaluation calls create queued job records; no model worker runs here.
 
 ## Run locally
 
-Open a terminal in this project directory.
+Requirements: Python 3.11+, Node.js 18+ and npm.
 
-### 1. Start the backend
+### Backend
 
-Windows PowerShell:
+From the project directory, open a terminal:
 
 ```powershell
 cd backend
@@ -52,19 +20,11 @@ pip install -r requirements.txt
 uvicorn main:app --reload --port 8000
 ```
 
-macOS or Linux:
+On macOS/Linux, use `python3 -m venv .venv` and `source .venv/bin/activate` in place of the Windows activation commands. The local SQLite file is `backend/skeleton.db`. OpenAPI documentation is at `http://localhost:8000/docs`.
 
-```bash
-cd backend
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn main:app --reload --port 8000
-```
+The first start seeds two demo accounts: `analyst / analyst123` and `admin / admin123`. Change these before using shared or non-demo data. Set `JWT_SECRET` to a private value and `CORS_ORIGINS` to the comma-separated frontend origins outside local development.
 
-The default database is `backend/skeleton.db`. Set `DATABASE_PATH` to use another location. The backend allows the local Vite origins by default; set `CORS_ORIGINS` to a comma-separated list when using another frontend origin.
-
-### 2. Start the frontend
+### Frontend
 
 In a second terminal, from the project directory:
 
@@ -74,9 +34,9 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. Submit an alert, select it in the table, inspect its score, route and explanation, then record a True Positive or False Positive verdict. Set `VITE_API_BASE_URL` if the backend is not at `http://localhost:8000`.
+Open `http://localhost:5173` and sign in with the analyst demo account. Set `VITE_API_BASE_URL` if the API is hosted somewhere other than `http://localhost:8000`.
 
-### Run with Docker Compose
+### Docker Compose
 
 From the project directory:
 
@@ -84,23 +44,23 @@ From the project directory:
 docker compose up --build
 ```
 
-The UI is at `http://localhost:5173`; the API and Swagger UI are at `http://localhost:8000` and `http://localhost:8000/docs`.
+The UI is at `http://localhost:5173`; the API docs are at `http://localhost:8000/docs`.
 
-## Example request
+## API surface
 
-```bash
-curl -X POST http://localhost:8000/api/v1/alerts \
-  -H "Content-Type: application/json" \
-  -d '{"host":"intranet-01","source_tool":"Wazuh","rule_description":"Multiple SSH authentication failures","risk_score":0.91}'
-```
+The canonical routes are listed below. The application routes also have `/api/v1` aliases; `/health` stays unversioned.
 
-The response includes the persisted `event_id`, route, severity and structured explanation. Scores at or above `0.65` use the ML route; lower scores use the NLP route.
+| Area | Routes |
+| --- | --- |
+| Session | `POST /auth/login`, `POST /auth/logout` |
+| Alerts | `GET /alerts` (filters, sort, pagination), `POST /alerts`, `GET /alerts/{event_id}` |
+| Incidents and explanations | `GET /incidents`, `GET /incidents/{incident_id}`, `GET /explanations/{event_id}?lang=en\|tr` |
+| Analyst feedback | `POST /feedback`, `PUT /feedback/{feedback_id}`, `GET /users/me/preferences`, `PUT /users/me/preferences` |
+| Reports | `POST /reports`, `GET /reports`, `GET /reports/{report_id}`, `GET /reports/{report_id}/download` |
+| Admin users and configuration | `GET/POST /admin/users`, `GET/PATCH/DELETE /admin/users/{user_id}`, `GET/PUT /admin/config`, `GET /admin/config/changes` |
+| Admin jobs | `POST /admin/import`, `POST /admin/train`, `POST /admin/evaluate`, `GET /admin/jobs`, `GET /admin/jobs/{job_id}` |
+| Admin review | `GET /admin/feedback-summary`, `GET /admin/faithfulness/samples`, `POST /admin/faithfulness/reviews` |
 
-## Part B submission checklist
+Admin routes require an administrator session; analyst routes require a signed-in user. `PUT /admin/config` is the single threshold/configuration mutation route. There is no duplicate `/admin/threshold/apply` endpoint.
 
-- Push this project to the team's Git repository and share its URL.
-- Give the advisor access if the repository is private.
-- Add a short demo video (no more than two minutes) or screenshots showing the running application.
-- Ensure each team member has at least one commit in the repository.
-
-The included `backend/tests/` contains API smoke tests. Run them from `backend/` with `pytest -v` when preparing a submission.
+See [API_ALIGNMENT.md](API_ALIGNMENT.md) for route behavior, authorization and the mapping to the SRS/SDD review notes.
