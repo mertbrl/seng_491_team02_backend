@@ -26,4 +26,10 @@ The API runs at `http://localhost:8000`; interactive docs are at `http://localho
 - `POST /feedback`, `PUT /feedback/{feedback_id}`, `POST/GET /reports`
 - Administrator user/configuration endpoints, including `GET /admin/jobs` and `GET /admin/jobs/{job_id}`
 
-See [API_ALIGNMENT.md](API_ALIGNMENT.md) for request behavior, role requirements and the SRS/SDD route mapping. `PUT /admin/config` is the only threshold/configuration mutation route.
+See [API_ALIGNMENT.md](API_ALIGNMENT.md) for request behavior, role requirements, and the SRS/SDD route mapping. `PUT /admin/config` is the only threshold/configuration mutation route.
+
+## Project Links & Demo
+
+- **Frontend Repository:** https://github.com/mertbrl/seng_491_team02_frontend
+- **Interactive UI Prototype (Figma):** https://www.figma.com/make/dDHQtbVhxulbQG1WyqME6u/SOC-Triage-Platform?t=k7cxeK53A33KXWSz-20&fullscreen=1
+- **Demo Video (Google Drive):** https://drive.google.com/file/d/1GYSi0QWhhhisfX8Oacy4YYIKE8rinF-o/view?usp=sharing
