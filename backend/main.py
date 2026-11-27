@@ -1053,7 +1053,7 @@ def generate_report(payload: ReportRequest, user: dict = Depends(get_current_use
             summary["alert_reduction_ratio"] = (count - incident_count) / count if count else 0
         report_id, now = "RPT-" + uuid.uuid4().hex[:10].upper(), _utc_now()
         summary_html = "".join(f"<li>{html.escape(str(key))}: {html.escape(str(value))}</li>" for key, value in summary.items() if key != "filters")
-        body = ("<!doctype html><html><head><meta charset='utf-8'><title>Performance report</title></head><body>"
+        body = (f"<!doctype html><html><head><meta charset='utf-8'><title>{payload.report_type.title()} report</title></head><body>"
                 f"<h1>{payload.report_type.title()} report</h1><p>Generated: {now}</p>"
                 f"<ul>{summary_html}</ul>"
                 "<p>Running skeleton summary; trained-model evaluation metrics are not computed here.</p></body></html>")
