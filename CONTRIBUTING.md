@@ -30,8 +30,8 @@ Use clear, lowercase branch names with hyphens (`-`):
 
 - **Mert** (`mertbrl`)
 - **Zeynep** (`ZNurK`)
-- **Yusuf**
-- **Utku**
+- **Yusuf** (`yusuf06p`)
+- **Utku** (`sutkucanverdi`)
 
 ---
 
