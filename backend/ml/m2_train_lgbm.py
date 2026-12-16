@@ -22,6 +22,25 @@ APPLIED TRAINING & EVALUATION STEPS (v1.0)
    - Verified `shap.TreeExplainer(model)` on Fold 0 flagged events (`2.048 ms/event`).
 
 ===============================================================================
+AIT-ADS MULTI-STEP ATTACK PHASES (WHAT EACH PHASE MEANS)
+===============================================================================
+Each AIT-ADS scenario simulates a full multi-step cyber-attack chain (kill
+chain) embedded in normal background user traffic. In binary classification,
+all 10 phases below are labeled `derived_label = 1` (attack) and normal traffic
+is `0` (benign), while per-phase recall is tracked separately so high-volume
+scans (`dirb`) cannot hide missed critical attacks:
+  1. `network_scans`        : Host & port discovery scans across the network.
+  2. `service_scans`        : Open service and version enumeration (e.g., nmap).
+  3. `dirb`                 : Web directory/file brute-force (1.69M alerts; 63.7%).
+  4. `wpscan`               : WordPress vulnerability/plugin scanning.
+  5. `webshell`             : Uploading & executing commands via a web shell.
+  6. `cracking`             : Password/credential cracking & brute-force attempts.
+  7. `reverse_shell`        : Spawning a remote reverse shell to the attacker.
+  8. `privilege_escalation` : Escalating from standard user to root (e.g., sudo).
+  9. `service_stop`         : Stopping system/security services.
+ 10. `dnsteal`              : Data exfiltration hidden inside DNS queries.
+
+===============================================================================
 OBSERVED BASELINE RESULTS (v1.0 — 8-Fold LOSO-CV Mean at Calibrated θ)
 ===============================================================================
 - Aggregate Metrics : Precision=0.9962 | Recall=0.9373 | F1=0.9651 |
