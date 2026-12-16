@@ -1,6 +1,14 @@
 # Group 02 Backend
 
-FastAPI service for the Group 02 explainable alert-triage system. It provides authenticated alert, incident, explanation, analyst-feedback, report, user-management, configuration and background-job APIs. SQLite is used by this running skeleton. Scoring, training, evaluation and LLM explanation are documented stubs.
+FastAPI service for the Group 02 explainable alert-triage system. It provides authenticated alert, incident, explanation, analyst-feedback, report, user-management, configuration and background-job APIs. Target PostgreSQL 15+ schema, roles, and Docker Compose orchestration live under `db/init/` and `docker-compose.yml`, while the running API skeleton currently stores state in SQLite (`backend/skeleton.db`). Scoring, training, evaluation and LLM explanation are documented stubs.
+
+## Run with Docker Compose (PostgreSQL 15+ + Backend)
+
+```powershell
+docker compose up -d --build
+```
+
+This starts PostgreSQL 15 (`soc_triage_postgres`) initialized with `db/init/01_schema.sql` (15 tables + `v_latest_feedback` view) and `db/init/02_roles.sql` (4 least-privilege roles), plus the FastAPI backend on `http://localhost:8000`.
 
 ## Run locally
 

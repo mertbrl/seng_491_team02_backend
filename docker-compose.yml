@@ -1,0 +1,51 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: soc_triage_postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-soc_triage}
+      POSTGRES_USER: ${POSTGRES_USER:-soc_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-soc_admin} -d ${POSTGRES_DB:-soc_triage}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - soc_internal
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: soc_triage_backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_PATH: /app/data/skeleton.db
+      DATABASE_URL: postgresql://${POSTGRES_USER:-soc_admin}:${POSTGRES_PASSWORD:-change-me}@postgres:5432/${POSTGRES_DB:-soc_triage}
+      JWT_SECRET: ${JWT_SECRET:-local-running-skeleton-change-me}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:-admin123}
+      DEMO_ANALYST_PASSWORD: ${DEMO_ANALYST_PASSWORD:-analyst123}
+    ports:
+      - "8000:8000"
+    volumes:
+      - backend_data:/app/data
+      - ./data:/data:ro
+    networks:
+      - soc_internal
+
+volumes:
+  pg_data:
+  backend_data:
+
+networks:
+  soc_internal:
+    driver: bridge

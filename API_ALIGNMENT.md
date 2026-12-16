@@ -8,12 +8,12 @@ This route set follows SRS §3.1.4 and the M8/M9 interface descriptions in SDD �
 | --- | --- | --- | --- |
 | `POST` | `/auth/login` | Public | Verify credentials; return a signed bearer token and role |
 | `POST` | `/auth/logout` | Signed-in | Revoke the current session |
-| `GET` / `PUT` | `/users/me/preferences` | Signed-in | Read/update language and error-detail preferences |
+| `GET` / `PATCH` | `/users/me/preferences` | Signed-in | Read/update `lang_pref` (`en\|tr`) and `error_verbosity` (`short\|long`); `PUT` kept as alias |
 | `GET` / `POST` | `/admin/users` | Administrator | List accounts / create an analyst or administrator |
 | `GET` | `/admin/users/{user_id}` | Administrator | Read one account |
 | `PATCH` / `DELETE` | `/admin/users/{user_id}` | Administrator | Update account fields / deactivate the account |
 
-Passwords are salted PBKDF2 hashes. The demo database seeds `analyst` and `admin` accounts for local use; set the corresponding `DEMO_*_PASSWORD` variables before first startup to override them.
+Passwords are salted `bcrypt` hashes (legacy `pbkdf2_sha256` hashes remain verifiable). The demo database seeds `analyst` and `admin` accounts for local use; set the corresponding `DEMO_*_PASSWORD` variables before first startup to override them.
 
 ## Analyst workflows
 
@@ -27,7 +27,7 @@ Passwords are salted PBKDF2 hashes. The demo database seeds `analyst` and `admin
 | `GET` | `/explanations/{event_id}?lang=en\|tr` | Return the explanation and its availability for the requested language |
 | `POST` | `/feedback` | Store an event/incident verdict or explanation rating using `target_type`, `target_id`, label, comment and quality flags |
 | `PUT` | `/feedback/{feedback_id}` | Edit the author's current feedback by creating a new version and retaining its audit history |
-| `POST` | `/reports` | Generate an HTML performance/feedback/correlation summary and return its report ID |
+| `POST` | `/reports` | **Administrator only** — Generate an HTML performance/feedback/correlation summary and return its report ID |
 | `GET` | `/reports` | List generated reports with paging and download links |
 | `GET` | `/reports/{report_id}` | Read report metadata and summary |
 | `GET` | `/reports/{report_id}/download?format=html` | Download the generated HTML report |
@@ -47,8 +47,8 @@ The skeleton's bilingual explanation is not implemented: a requested language is
 | `GET` / `PUT` | `/admin/config` | Read configuration / update threshold and related settings |
 | `GET` | `/admin/config/changes` | Read the immutable configuration-change audit log |
 | `GET` | `/admin/feedback-summary` | Summarize verdicts, helpfulness and evidence errors |
-| `GET` | `/admin/faithfulness/samples` | List explanation samples for manual review |
-| `POST` | `/admin/faithfulness/reviews` | Store a manual explanation-quality review |
+| `GET` | `/admin/faithfulness/export` | Export explanation samples for manual review (`/samples` kept as alias) |
+| `POST` | `/admin/faithfulness/import` | Store a manual explanation-quality review (`/reviews` kept as alias) |
 
 The review notes identified `/admin/config` and `/admin/threshold/apply` as duplicate threshold mutations. This implementation keeps `PUT /admin/config` as the single canonical route; `/admin/threshold/apply` is intentionally absent. The same choice should be reflected in SRS §3.1.4 and the SDD.
 

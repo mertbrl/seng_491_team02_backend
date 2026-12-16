@@ -16,6 +16,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional
 
+import bcrypt
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.middleware.cors import CORSMiddleware
@@ -58,13 +59,13 @@ def get_conn() -> sqlite3.Connection:
 
 
 def hash_password(password: str) -> str:
-    salt = os.urandom(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 180_000)
-    return f"pbkdf2_sha256${salt.hex()}${digest.hex()}"
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
 def verify_password(password: str, encoded: str) -> bool:
     try:
+        if encoded.startswith("$2"):
+            return bcrypt.checkpw(password.encode("utf-8"), encoded.encode("utf-8"))
         algorithm, salt_hex, digest_hex = encoded.split("$", 2)
         if algorithm != "pbkdf2_sha256":
             return False
@@ -184,7 +185,7 @@ def init_db() -> None:
                 password_hash TEXT NOT NULL,
                 role TEXT NOT NULL CHECK(role IN ('analyst', 'administrator')),
                 lang_pref TEXT NOT NULL DEFAULT 'en',
-                error_verbosity TEXT NOT NULL DEFAULT 'normal',
+                error_verbosity TEXT NOT NULL DEFAULT 'short',
                 active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL
             );
@@ -280,7 +281,7 @@ def init_db() -> None:
             conn.execute("ALTER TABLE feedback ADD COLUMN previous_feedback_id TEXT")
         if conn.execute("SELECT 1 FROM config WHERE config_id = 1").fetchone() is None:
             conn.execute(
-                "INSERT INTO config VALUES (1, ?, 30, 10, 'en')",
+                "INSERT INTO config VALUES (1, ?, 15, 10, 'en')",
                 (ROUTING_THRESHOLD,),
             )
         if conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None:
@@ -403,7 +404,7 @@ class UserUpdate(BaseModel):
 
 class PreferencesUpdate(BaseModel):
     lang_pref: str = Field(..., pattern="^(en|tr)$")
-    error_verbosity: str = Field(default="normal", pattern="^(normal|verbose)$")
+    error_verbosity: str = Field(default="short", pattern="^(short|long)$")
 
 
 class ConfigUpdate(BaseModel):
@@ -666,7 +667,7 @@ def _record_feedback(payload: FeedbackIn, user: dict, feedback_id: Optional[str]
         elif target_type == "incident" and (payload.label or payload.verdict):
             conn.execute("UPDATE incidents SET review_status = ? WHERE incident_id = ?", (label, target_id))
     return {"feedback_id": new_feedback_id, "version": version, "status": "recorded",
-            "target_type": target_type, "target_id": target_id, "label": label}
+            "target_type": target_type, "target_id": target_id, "label": label, "review_status": label}
 
 
 def _validated_range(from_utc: Optional[str], to_utc: Optional[str]) -> tuple[Optional[str], Optional[str]]:
@@ -716,7 +717,7 @@ def login(payload: LoginIn):
     with get_conn() as conn:
         user = conn.execute("SELECT * FROM users WHERE username = ? AND active = 1", (payload.username,)).fetchone()
     if not user or not verify_password(payload.password, user["password_hash"]):
-        raise HTTPException(status_code=401, detail="Invalid username or password")
+        raise HTTPException(status_code=401, detail="Invalid credentials")
     session_id = uuid.uuid4().hex
     token = make_access_token(user["user_id"], session_id)
     now = time.time()
@@ -735,17 +736,23 @@ def logout(user: dict = Depends(get_current_user)):
     return {"status": "logged_out"}
 
 
+def _normalize_error_verbosity(value: str) -> str:
+    return {"normal": "short", "verbose": "long"}.get(value, value)
+
+
 @app.get("/users/me/preferences")
 @app.get("/api/v1/users/me/preferences", include_in_schema=False)
 def get_preferences(user: dict = Depends(get_current_user)):
     with get_conn() as conn:
         row = conn.execute("SELECT lang_pref, error_verbosity FROM users WHERE user_id = ?", (user["user_id"],)).fetchone()
-    return dict(row)
+    return {"lang_pref": row["lang_pref"], "error_verbosity": _normalize_error_verbosity(row["error_verbosity"])}
 
 
-@app.put("/users/me/preferences")
+@app.patch("/users/me/preferences")
+@app.patch("/api/v1/users/me/preferences", include_in_schema=False)
+@app.put("/users/me/preferences", include_in_schema=False)
 @app.put("/api/v1/users/me/preferences", include_in_schema=False)
-def put_preferences(payload: PreferencesUpdate, user: dict = Depends(get_current_user)):
+def update_preferences(payload: PreferencesUpdate, user: dict = Depends(get_current_user)):
     with get_conn() as conn:
         conn.execute("UPDATE users SET lang_pref = ?, error_verbosity = ? WHERE user_id = ?",
                      (payload.lang_pref, payload.error_verbosity, user["user_id"]))
@@ -921,7 +928,7 @@ def get_job(job_id: str, user: dict = Depends(require_admin)):
 def _refresh_incidents(conn: sqlite3.Connection) -> None:
     rows = conn.execute("SELECT * FROM alerts ORDER BY ts_utc").fetchall()
     config = conn.execute("SELECT window_minutes FROM config WHERE config_id = 1").fetchone()
-    window_seconds = (config["window_minutes"] if config else 30) * 60
+    window_seconds = (config["window_minutes"] if config else 15) * 60
     groups_by_host: Dict[str, List[List[sqlite3.Row]]] = {}
     for row in rows:
         groups = groups_by_host.setdefault(row["host"], [])
@@ -1023,7 +1030,7 @@ def get_explanation(event_id: str, lang: str = Query(default="en", pattern="^(en
 
 @app.post("/reports", status_code=201)
 @app.post("/api/v1/reports", status_code=201, include_in_schema=False)
-def generate_report(payload: ReportRequest, user: dict = Depends(get_current_user)):
+def generate_report(payload: ReportRequest, user: dict = Depends(require_admin)):
     init_db()
     from_utc, to_utc = _validated_range(payload.from_utc, payload.to_utc)
     clauses, params = [], []
@@ -1110,7 +1117,9 @@ def feedback_summary(user: dict = Depends(require_admin)):
             "precision_estimate": labels.get("true_positive", 0) / max(1, labels.get("true_positive", 0) + labels.get("false_positive", 0))}
 
 
-@app.get("/admin/faithfulness/samples")
+@app.get("/admin/faithfulness/export")
+@app.get("/api/v1/admin/faithfulness/export", include_in_schema=False)
+@app.get("/admin/faithfulness/samples", include_in_schema=False)
 @app.get("/api/v1/admin/faithfulness/samples", include_in_schema=False)
 def faithfulness_samples(limit: int = Query(default=50, ge=1, le=200), user: dict = Depends(require_admin)):
     with get_conn() as conn:
@@ -1119,7 +1128,9 @@ def faithfulness_samples(limit: int = Query(default=50, ge=1, le=200), user: dic
              "explanation": json.loads(row["explanation_json"])} for row in rows]
 
 
-@app.post("/admin/faithfulness/reviews", status_code=201)
+@app.post("/admin/faithfulness/import", status_code=201)
+@app.post("/api/v1/admin/faithfulness/import", status_code=201, include_in_schema=False)
+@app.post("/admin/faithfulness/reviews", status_code=201, include_in_schema=False)
 @app.post("/api/v1/admin/faithfulness/reviews", status_code=201, include_in_schema=False)
 def submit_faithfulness_review(payload: FaithfulnessReviewIn, user: dict = Depends(require_admin)):
     review_id = uuid.uuid4().hex
