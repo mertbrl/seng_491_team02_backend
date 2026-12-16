@@ -267,12 +267,12 @@ Both repositories are cloned locally under `c:\Users\MertPC\workspace\seng_491\`
 | **Feedback Edit Route** | `PUT /feedback/{feedback_id}` | SDD §3.4/SRS §3.1.4 specifies `POST /feedback` creating new version |
 | **Core Modules (M1–M7)** | Standalone M1 (`backend/ml/m1_preprocess.py`) + M2/M3 LightGBM LOSO-CV baseline (`backend/ml/m2_train_lgbm.py`) implemented; M4–M7 & API job wiring still pending | Full M1–M9 integrated pipeline via FastAPI background jobs + isolated M6 Ollama worker |
 
-#### M1 + M2 LightGBM Baseline Results (v1.0 on Full AIT-ADS, 2,655,821 Alerts)
-- **M1 (`backend/ml/m1_preprocess.py`):** Streams 8 scenarios (`2,293,628` Wazuh, `306,635` nested Suricata, `55,558` AMiner), excludes leakage fields (`host`, IPs, `ts_utc`, `scenario_id`, `rule.mitre`), extracts 32 features (8 categorical, 17 static, 7 causal backward-looking rolling window), labels via `labels.csv` (`time_label`), writes `data/ait_ads/processed/ait_ads_features_v1.parquet` (`43.48 MB` in `50.19s`, `52,919 ev/s`).
-- **M2 (`backend/ml/m2_train_lgbm.py`):** 8-fold LOSO-CV (`random_seed=42`), train-only categorical vocab (`__UNK__=0`), tempered phase-balanced train weights, Platt scaling + validation F1 `θ` selection, TreeSHAP verified (`2.048 ms/event`).
-- **8-Fold Mean (Calibrated `θ`):** `Precision=0.9962`, `Recall=0.9373`, `F1=0.9651`, `PR-AUC=0.9582`, `ROC-AUC=0.9706`, `FPR=0.0005`, CPU throughput `672,777 ev/s`.
-- **Strong Phases/Sources (ML Path):** `dirb` (`99.87%`), `wpscan` (`99.69%`), `privilege_escalation` (`72.51%`), `service_scans` (`53.14%`); `wazuh` (`99.24%`), `aminer` (`99.18%`).
-- **Weak/Missed Phases/Sources (Target for Feature Tuning & M4 NLP Path):** `service_stop` (`23.81%`), `webshell` (`17.36%`), `reverse_shell` (`7.32%`), `cracking` (`0.37%`), `dnsteal` (`0.00%`), `network_scans` (`0.00%`); `suricata` (`2.94%`). Driven by `time_label` background-noise overlap in long windows and text-hidden low-volume payloads.
+#### M1 + M2 LightGBM Baseline Results (v1.0 → v2.0 on Full AIT-ADS, 2,655,821 Alerts)
+- **M1 v2.0 (`backend/ml/m1_preprocess.py`):** Streams 8 scenarios (`2,293,628` Wazuh, `306,635` nested Suricata, `55,558` AMiner), excludes leakage fields (`host`, IPs, `ts_utc`, `scenario_id`, `rule.mitre`), extracts 48 features (8 categorical, 17 static, 10 DNS/URL/log entropy & flow ratios, 9 causal host rolling & burst acceleration, 4 causal `src_ip` 5-min rolling), writes `data/ait_ads/processed/ait_ads_features_v2.parquet` (`82.09 MB` in `83.87s`, `31,665 ev/s`).
+- **M2 v2.0 (`backend/ml/m2_train_lgbm.py`):** 8-fold LOSO-CV (`random_seed=42`), 51 total features (48 + 3 train-only `log1p` frequency encodings), train-only categorical vocab (`__UNK__=0`), tempered phase-balanced train weights, Platt scaling + validation F1 `θ` selection, TreeSHAP verified (`2.048 ms/event`).
+- **8-Fold Mean (Calibrated `θ`, v1.0 → v2.0):** `Precision` `0.9962 → 0.9976`, `Recall` `0.9373 → 0.9389`, `F1` `0.9651 → 0.9666`, `PR-AUC` `0.9582 → 0.9596`, `ROC-AUC` `0.9706 → 0.9733`, `FPR` `0.0005 → 0.0004`, CPU throughput `606,443 ev/s`.
+- **Strong Phases/Sources (ML Path, v2.0):** `dirb` (`99.88%`), `wpscan` (`99.71%`), `privilege_escalation` (`72.51%`), `service_scans` (`60.03%`, `+6.89%`); `wazuh` (`99.25%`, FPR `0.0002`), `aminer` (`99.33%`).
+- **Weak/Missed Phases/Sources (Target for M4 NLP Path & Label Refinement):** `service_stop` (`28.57%`, `+4.76%`), `webshell` (`19.01%`, `+1.65%`), `reverse_shell` (`7.32%`), `cracking` (`0.56%`), `dnsteal` (`0.00%`), `network_scans` (`0.00%`); `suricata` (`3.69%`). Raw audit confirmed >95% of `dnsteal`/`network_scans` `time_label` rows are benign background rules (`Dovecot`/`ClamAV`/`Suricata TLS`).
 
 ### 11.2 Frontend (`seng_491_team02_frontend/`, `main` + Step 0 RBAC)
 

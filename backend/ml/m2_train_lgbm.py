@@ -1,14 +1,17 @@
 """M2: 8-fold LOSO-CV LightGBM training, calibration, per-phase eval & TreeSHAP check.
 
 ===============================================================================
-APPLIED TRAINING & EVALUATION STEPS (v1.0)
+APPLIED TRAINING & EVALUATION STEPS (v2.0)
 ===============================================================================
 1. Strict 8-Fold Leave-One-Scenario-Out CV (`random_seed = 42`):
    - Each fold holds out 1 unseen scenario as `test`, 1 as `val`, and trains on
      the remaining 6 scenarios (zero scenario overlap, FR-2.1.6).
-2. Train-Only Categorical Encoding:
-   - Category integer vocabularies are built solely from the `train` split;
-     unseen categories in `val`/`test` map to `0` (`__UNK__`).
+2. Train-Only Categorical Encoding + Frequency Encoding (v2.0):
+   - Category integer vocabularies are built solely from `train`; unseen
+     categories in `val`/`test` map to `0` (`__UNK__`).
+   - v2.0 adds train-only `log1p` frequency features (`rule_id_freq_log`,
+     `decoder_name_freq_log`, `primary_group_freq_log`) computed strictly from
+     `train` counts (zero leakage).
 3. Tempered Phase-Balanced Sample Weights (`train` split only):
    - Uses `(n_benign / phase_count) ** 0.75` normalized so total attack weight
      equals total benign weight, clipped to `[0.05, 200.0]`, preventing flood
@@ -19,7 +22,7 @@ APPLIED TRAINING & EVALUATION STEPS (v1.0)
    - Raw `val` log-odds calibrated via `LogisticRegression` (Platt scaling);
      routing threshold `theta` selected on `val` by maximizing F1 in `[0.05, 0.95]`.
 5. TreeSHAP Attribution Check (M3):
-   - Verified `shap.TreeExplainer(model)` on Fold 0 flagged events (`2.048 ms/event`).
+   - Verified `shap.TreeExplainer(model)` on Fold 0 flagged events.
 
 ===============================================================================
 AIT-ADS MULTI-STEP ATTACK PHASES (WHAT EACH PHASE MEANS)
@@ -41,42 +44,47 @@ scans (`dirb`) cannot hide missed critical attacks:
  10. `dnsteal`              : Data exfiltration hidden inside DNS queries.
 
 ===============================================================================
-OBSERVED BASELINE RESULTS (v1.0 — 8-Fold LOSO-CV Mean at Calibrated θ)
+OBSERVED RESULTS & v1.0 -> v2.0 COMPARISON (8-Fold LOSO-CV Mean, Calibrated θ)
 ===============================================================================
-- Aggregate Metrics : Precision=0.9962 | Recall=0.9373 | F1=0.9651 |
-                      PR-AUC=0.9582    | ROC-AUC=0.9706 | FPR=0.0005
-- Fixed θ=0.50 Mean : Precision=0.9980 | Recall=0.9366 | F1=0.9655
-- CPU Throughput    : 672,777 events/sec (exceeds PR-4 target >= 1,000 ev/s)
-- Top Gain Features : rule_id (32.29%), decoder_name (21.60%),
-                      rule_firedtimes (9.57%), host_cnt_15m (7.43%),
-                      location_type (5.08%), full_log_len (4.63%)
+- Aggregate Metrics (v1.0 [32 feats] -> v2.0 [51 feats]):
+  * Precision : 0.9962 -> 0.9976 (+0.0014)
+  * Recall    : 0.9373 -> 0.9389 (+0.0016)
+  * F1        : 0.9651 -> 0.9666 (+0.0015)
+  * PR-AUC    : 0.9582 -> 0.9596 (+0.0014)
+  * ROC-AUC   : 0.9706 -> 0.9733 (+0.0027)
+  * FPR       : 0.0005 -> 0.0004 (-0.0001)
+  * CPU Speed : 606,443 events/sec (exceeds PR-4 >= 1,000 ev/s by >600x)
 
-WHAT THE ML MODEL CATCHES WELL VS. WHAT IT MISSES
--------------------------------------------------------------------------------
-- Strong (ML Path excels — high precision & ultra-low FPR):
-  * Phases : `dirb` (99.87%), `wpscan` (99.69%),
-             `privilege_escalation` (72.51%), `service_scans` (53.14%)
-  * Sources: `wazuh` (Recall 99.24%, FPR 0.0003),
-             `aminer` (Recall 99.18%, FPR 0.0247)
-- Weak / Missed (drops below θ -> target for improvement & M4 NLP path):
-  * Phases : `service_stop` (23.81%), `webshell` (17.36%),
-             `reverse_shell` (7.32%), `cracking` (0.37%),
-             `dnsteal` (0.00%), `network_scans` (0.00%)
-  * Sources: `suricata` (Recall 2.94%, FPR 0.0001; 177 TP / 5,841 FN)
+- Per-Phase Recall (v1.0 -> v2.0):
+  * Strong (ML Path):
+      dirb                 : 99.87% -> 99.88% (+0.01%)
+      wpscan               : 99.69% -> 99.71% (+0.02%)
+      privilege_escalation : 72.51% -> 72.51% ( 0.00%)
+      service_scans        : 53.14% -> 60.03% (+6.89%)
+  * Weak / Missed (target for M4 NLP & label refinement):
+      service_stop         : 23.81% -> 28.57% (+4.76%)
+      webshell             : 17.36% -> 19.01% (+1.65%)
+      reverse_shell        :  7.32% ->  7.32% ( 0.00%)
+      cracking             :  0.37% ->  0.56% (+0.19%)
+      dnsteal              :  0.00% ->  0.00% ( 0.00%)
+      network_scans        :  0.00% ->  0.00% ( 0.00%)
 
-WHY & NEXT-STEP ARCHITECTURAL HYPOTHESIS (ML -> NLP DUAL-PATH SYNERGY)
--------------------------------------------------------------------------------
-1. `time_label` Window Noise: Long phases (`dnsteal` 1h, `cracking` ~35m,
-   `network_scans`) overlap heavily with benign background rules (Dovecot,
-   ClamAV, Suricata TLS), so `time_label` marks identical normal events as
-   attack=1 inside those windows; the model suppresses them to preserve precision.
-2. Payload/Text-Driven Low-Volume Threats: `webshell`, `reverse_shell`, and
-   Suricata DNS/HTTP alerts carry key malicious indicators inside command/URL/
-   signature text rather than tabular burst counts.
-3. Dual-Path Strategy: Keep the tabular ML path (`score >= θ`) focused on
-   high-confidence detections (floods, rule bursts, host/behavioral anomalies),
-   and route low-score events (`score < θ`) to **M4 NLP (ELECTRA)** to recover
-   text-hidden attacks, alongside future `event_label`/feature refinements.
+- Source Breakdown (v1.0 -> v2.0):
+  * wazuh    : recall 0.9924 -> 0.9925 | fpr 0.0003 -> 0.0002
+  * suricata : recall 0.0294 -> 0.0369 | fpr 0.0001 -> 0.0002
+  * aminer   : recall 0.9918 -> 0.9933 | fpr 0.0247 -> 0.0256
+
+- Top v2.0 Features in Global Top-15 Gain:
+  `host_burst_ratio_5m_15m` (3.93%), `src_ip_cnt_5m` (2.56%),
+  `host_burst_ratio_1m_15m` (2.43%), `full_log_entropy` (1.02%),
+  `src_ip_unique_hosts_5m` (1.00%), `dns_query_len` (0.98%).
+
+- Why `dnsteal` & `network_scans` Remain 0% Under `time_label`:
+  Raw inspection of `fox` confirmed >95% of alerts inside long `dnsteal` (1h)
+  and `network_scans` windows are benign background rules (`Dovecot`,
+  `ClamAV`, `Suricata TLS`). Preserving ultra-low FPR (0.0004) requires
+  suppressing those benign rules; low-score (`score < θ`) text/payload events
+  are designed to route to M4 NLP (TF-IDF / Frozen ELECTRA).
 ===============================================================================
 """
 
@@ -105,17 +113,28 @@ from sklearn.metrics import (
 from ml.m1_preprocess import CATEGORICAL_COLS, FEATURE_COLS, SCENARIOS
 
 RANDOM_SEED = 42
+FREQ_ENCODE_COLS = ["rule_id", "decoder_name", "primary_group"]
+ALL_MODEL_COLS = FEATURE_COLS + [f"{c}_freq_log" for c in FREQ_ENCODE_COLS]
 
 
-def _encode_categoricals_train_only(
+def _encode_categoricals_and_freq_train_only(
     df_train: pd.DataFrame,
     df_val: pd.DataFrame,
     df_test: pd.DataFrame,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Fit category vocabularies strictly on train; unseen categories map to 0 (__UNK__)."""
+    """Fit category vocabs & frequency encodings strictly on train (zero leakage)."""
     x_tr = df_train[FEATURE_COLS].copy()
     x_va = df_val[FEATURE_COLS].copy()
     x_te = df_test[FEATURE_COLS].copy()
+
+    n_train = max(1, len(x_tr))
+    for col in FREQ_ENCODE_COLS:
+        tr_str = x_tr[col].astype(str)
+        counts = tr_str.value_counts()
+        freq_map = {k: float(np.log1p(v / n_train * 1e6)) for k, v in counts.items()}
+        fname = f"{col}_freq_log"
+        for frame in (x_tr, x_va, x_te):
+            frame[fname] = frame[col].astype(str).map(freq_map).fillna(0.0).astype(np.float32)
 
     for col in CATEGORICAL_COLS:
         uniq = sorted(x_tr[col].dropna().astype(str).unique().tolist())
@@ -136,12 +155,8 @@ def _compute_phase_balanced_weights(df_train: pd.DataFrame) -> np.ndarray:
         return weights
 
     phase_counts = Counter(phases[y == 1])
-    raw_phase_w = {}
-    for ph, cnt in phase_counts.items():
-        # Tempered inverse frequency prevents flood phases (dirb) from drowning rare phases
-        raw_phase_w[ph] = (n_benign / max(1, cnt)) ** 0.75
+    raw_phase_w = {ph: (n_benign / max(1, cnt)) ** 0.75 for ph, cnt in phase_counts.items()}
 
-    # Normalize so total attack weight equals total benign weight, with stability cap
     atk_mask = y == 1
     atk_raw = np.array([raw_phase_w[ph] for ph in phases[atk_mask]], dtype=np.float64)
     scale = n_benign / max(1.0, float(atk_raw.sum()))
@@ -180,21 +195,44 @@ def _compute_metrics(y_true: np.ndarray, probs: np.ndarray, threshold: float) ->
     }
 
 
+def _print_comparison(v1_path: pathlib.Path, v2_summary: Dict[str, Any]) -> None:
+    if not v1_path.exists():
+        return
+    v1 = json.loads(v1_path.read_text(encoding="utf-8"))
+    print("\n================ v1.0 vs v2.0 COMPARISON ================")
+    for metric in ("precision", "recall", "f1", "pr_auc", "roc_auc", "fpr"):
+        m1 = v1["mean_cal_theta"][metric]
+        m2 = v2_summary["mean_cal_theta"][metric]
+        print(f"  {metric:10s}: v1={m1:.4f} -> v2={m2:.4f} (delta={m2 - m1:+.4f})")
+    print("--- Per-Phase Recall (v1 -> v2) ---")
+    for ph, info2 in v2_summary["phase_recall"].items():
+        r1 = v1["phase_recall"].get(ph, {}).get("recall", 0.0)
+        r2 = info2["recall"]
+        print(f"  {ph:22s}: v1={100*r1:6.2f}% -> v2={100*r2:6.2f}% ({100*(r2-r1):+6.2f}%)")
+    print("--- Source Recall & FPR (v1 -> v2) ---")
+    for src, info2 in v2_summary["source_breakdown"].items():
+        s1 = v1["source_breakdown"].get(src, {})
+        print(
+            f"  {src:10s}: recall {s1.get('recall',0):.4f}->{info2['recall']:.4f} | "
+            f"fpr {s1.get('fpr',0):.4f}->{info2['fpr']:.4f}"
+        )
+
+
 def run_loso_cv(data_dir: pathlib.Path) -> Dict[str, Any]:
-    parquet_path = data_dir / "processed" / "ait_ads_features_v1.parquet"
+    parquet_path = data_dir / "processed" / "ait_ads_features_v2.parquet"
     models_dir = data_dir / "models"
     models_dir.mkdir(parents=True, exist_ok=True)
-    out_json = data_dir / "processed" / "lgbm_loso_results_v1.json"
+    out_json = data_dir / "processed" / "lgbm_loso_results_v2.json"
 
-    print(f"[M2] Loading {parquet_path} ...")
+    print(f"[M2 v2] Loading {parquet_path} ...")
     df = pd.read_parquet(parquet_path)
-    print(f"[M2] Loaded {len(df):,} rows across {df['scenario_id'].nunique()} scenarios.")
+    print(f"[M2 v2] Loaded {len(df):,} rows across {df['scenario_id'].nunique()} scenarios ({len(ALL_MODEL_COLS)} model features).")
 
     fold_results: List[Dict[str, Any]] = []
     phase_totals: Counter = Counter()
     phase_detected: Counter = Counter()
     source_counts: Dict[str, Counter] = {s: Counter() for s in ("wazuh", "suricata", "aminer")}
-    gain_accum = np.zeros(len(FEATURE_COLS), dtype=np.float64)
+    gain_accum = np.zeros(len(ALL_MODEL_COLS), dtype=np.float64)
     shap_sample_info: Dict[str, Any] = {}
 
     for fold_idx, test_sc in enumerate(SCENARIOS):
@@ -206,7 +244,7 @@ def run_loso_cv(data_dir: pathlib.Path) -> Dict[str, Any]:
         df_val = df[df["scenario_id"] == val_sc]
         df_test = df[df["scenario_id"] == test_sc]
 
-        x_tr, x_va, x_te = _encode_categoricals_train_only(df_train, df_val, df_test)
+        x_tr, x_va, x_te = _encode_categoricals_and_freq_train_only(df_train, df_val, df_test)
         y_tr = df_train["derived_label"].to_numpy()
         y_va = df_val["derived_label"].to_numpy()
         y_te = df_test["derived_label"].to_numpy()
@@ -235,7 +273,6 @@ def run_loso_cv(data_dir: pathlib.Path) -> Dict[str, Any]:
         )
         train_sec = time.perf_counter() - t_train
 
-        # Platt calibration on validation raw log-odds
         val_raw = model.predict(x_va, raw_score=True)
         calibrator = LogisticRegression(random_state=RANDOM_SEED)
         calibrator.fit(val_raw.reshape(-1, 1), y_va)
@@ -274,7 +311,7 @@ def run_loso_cv(data_dir: pathlib.Path) -> Dict[str, Any]:
         gain_accum += model.booster_.feature_importance(importance_type="gain")
 
         if fold_idx == 0:
-            ckpt_path = models_dir / "lgbm_v1_fold0.txt"
+            ckpt_path = models_dir / "lgbm_v2_fold0.txt"
             model.booster_.save_model(str(ckpt_path))
             flagged_idx = np.where(preds_cal == 1)[0]
             if len(flagged_idx) > 0:
@@ -295,7 +332,7 @@ def run_loso_cv(data_dir: pathlib.Path) -> Dict[str, Any]:
                     "sample_phase": str(test_phases[flagged_idx[top_pos]]),
                     "top5_attributions": [
                         {
-                            "feature": FEATURE_COLS[idx],
+                            "feature": ALL_MODEL_COLS[idx],
                             "value": float(row_feats.iloc[idx]),
                             "shap_log_odds": round(float(row_sv[idx]), 4),
                         }
@@ -355,12 +392,14 @@ def run_loso_cv(data_dir: pathlib.Path) -> Dict[str, Any]:
 
     total_gain = float(gain_accum.sum()) or 1.0
     top_features = [
-        {"feature": FEATURE_COLS[i], "gain_pct": round(float(100.0 * gain_accum[i] / total_gain), 2)}
+        {"feature": ALL_MODEL_COLS[i], "gain_pct": round(float(100.0 * gain_accum[i] / total_gain), 2)}
         for i in np.argsort(gain_accum)[::-1][:15]
     ]
 
     summary = {
+        "version": "v2.0",
         "random_seed": RANDOM_SEED,
+        "num_features": len(ALL_MODEL_COLS),
         "folds": fold_results,
         "mean_cal_theta": mean_metrics,
         "mean_theta_050": mean_metrics_050,
@@ -372,21 +411,13 @@ def run_loso_cv(data_dir: pathlib.Path) -> Dict[str, Any]:
     }
     out_json.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
-    print("\n=== 8-FOLD MEAN (Calibrated θ) ===")
+    print("\n=== 8-FOLD MEAN v2.0 (Calibrated θ) ===")
     print(mean_metrics, f"avg_throughput={mean_throughput:,.0f} ev/s")
-    print("=== 8-FOLD MEAN (Fixed θ=0.50) ===")
-    print(mean_metrics_050)
-    print("\n=== PER-PHASE RECALL (Aggregated Holdout Folds) ===")
-    for ph, info in phase_recall.items():
-        print(f"  {ph:22s}: {info['detected']:7d} / {info['total']:7d} ({100*info['recall']:6.2f}%)")
-    print("\n=== SOURCE BREAKDOWN ===")
-    for src, info in source_breakdown.items():
-        print(f"  {src:10s}: recall={info['recall']:.4f} fpr={info['fpr']:.4f} (tp={info['tp']} fp={info['fp']} fn={info['fn']} tn={info['tn']})")
-    print("\n=== TOP 15 FEATURES (GAIN %) ===")
+    print("\n=== TOP 15 FEATURES v2.0 (GAIN %) ===")
     for item in top_features:
-        print(f"  {item['feature']:28s}: {item['gain_pct']:5.2f}%")
-    print("\n=== TREESHAP SANITY CHECK (Fold 0) ===")
-    print(json.dumps(shap_sample_info, indent=2))
+        print(f"  {item['feature']:30s}: {item['gain_pct']:5.2f}%")
+
+    _print_comparison(data_dir / "processed" / "lgbm_loso_results_v1.json", summary)
     return summary
 
 

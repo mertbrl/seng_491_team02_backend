@@ -1,7 +1,7 @@
 """M1: Leak-free AIT-ADS streaming preprocessing & causal rolling feature engineering.
 
 ===============================================================================
-APPLIED PREPROCESSING STEPS (v1.0)
+APPLIED PREPROCESSING STEPS (v2.0)
 ===============================================================================
 1. Source Separation (Wazuh vs. Nested Suricata vs. AMiner):
    - Reads `<scenario>_wazuh.json` and `<scenario>_aminer.json` across all 8
@@ -18,32 +18,37 @@ APPLIED PREPROCESSING STEPS (v1.0)
    - Excludes `host_key`, `agent.ip`, `src_ip`, `dest_ip`, absolute `ts_epoch`,
      `scenario_id`, and `rule.mitre` from `FEATURE_COLS` to prevent scenario
      memorization and target leakage.
-4. Versioned Tabular Feature Set (`FEATURE_COLS`, 32 features):
-   - Categorical (8): `source_tool`, `rule_id` (`wazuh:<id>`, `sid:<id>`,
-     `aminer:<type>`), `decoder_name`, `program_name`, `primary_group`,
-     `location_type` (normalized basename), `proto`, `app_proto`.
-   - Static Numeric & Scale-Aligned (17): `wazuh_rule_level` (0..15),
-     `rule_firedtimes`, `suricata_severity_inv` (`4 - int(severity)` so higher
-     = more severe, matching Wazuh direction), `has_full_log`, `full_log_len`,
-     `rule_groups_count`, `src_port_bucket`, `dest_port_bucket`,
+4. Versioned Tabular Feature Set (`FEATURE_COLS`, 48 features in v2.0):
+   - Categorical (8): `source_tool`, `rule_id`, `decoder_name`, `program_name`,
+     `primary_group`, `location_type`, `proto`, `app_proto`.
+   - Static Numeric & Scale-Aligned (17): `wazuh_rule_level`, `rule_firedtimes`,
+     `suricata_severity_inv` (`4 - int(severity)`), `has_full_log`,
+     `full_log_len`, `rule_groups_count`, `src_port_bucket`, `dest_port_bucket`,
      `dest_port_special`, `http_status`, `flow_bytes_toserver`,
      `flow_bytes_toclient`, `flow_pkts_toserver`, `flow_pkts_toclient`,
      `aminer_affected_paths_cnt`, `has_src_ip`, `has_command_or_url`.
-   - Causal Backward-Looking Rolling Features (7, O(N) deques per host):
-     `delta_t_host_sec` (capped 3600s), `host_cnt_1m`, `host_cnt_5m`,
-     `host_cnt_15m`, `host_unique_rules_5m`, `host_unique_sources_5m`
-     (cross-IDS overlap), `rule_cnt_host_5m`.
+   - v2.0 Payload / DNS / URL Entropy & Flow Ratios (10):
+     `full_log_entropy`, `dns_query_len`, `dns_query_entropy`,
+     `dns_subdomain_count`, `url_len`, `url_entropy`, `url_special_char_ratio`,
+     `flow_bytes_ratio`, `flow_bytes_per_pkt_toserver`,
+     `flow_bytes_per_pkt_toclient`.
+   - Causal Host Rolling & Burst Acceleration Features (9, O(N) deques):
+     `delta_t_host_sec`, `host_cnt_1m`, `host_cnt_5m`, `host_cnt_15m`,
+     `host_unique_rules_5m`, `host_unique_sources_5m` (cross-IDS overlap),
+     `rule_cnt_host_5m`, `host_burst_ratio_1m_15m`, `host_burst_ratio_5m_15m`.
+   - v2.0 Causal `src_ip` Behavioral Rolling Features (4, zero raw IP leakage):
+     `src_ip_cnt_5m`, `src_ip_unique_dst_ports_5m`, `src_ip_unique_hosts_5m`,
+     `src_ip_unique_rules_5m`.
 5. Ground-Truth Interval Labeling:
    - Derives `attack_phase` and binary `derived_label` (`0=benign`, `1=attack`)
      from official Zenodo `labels.csv` (`time_label` attack-phase windows).
-     Note: `time_label` windows also include background benign traffic during
-     long phases (e.g., `dnsteal`, `cracking`, `network_scans`).
 
-OBSERVED RUN STATS (v1.0 on full AIT-ADS)
+OBSERVED RUN STATS (v2.0 on full AIT-ADS)
 -------------------------------------------------------------------------------
 - Total rows processed : 2,655,821 (Wazuh: 2,293,628 | Suricata: 306,635 | AMiner: 55,558)
-- Elapsed & throughput : 50.19s (52,919 events/sec)
-- Output artifact      : data/ait_ads/processed/ait_ads_features_v1.parquet (43.48 MB)
+- Feature count        : 48 tabular features (+ 3 train-only freq features in M2 = 51 total)
+- Elapsed & throughput : 83.87s (31,665 events/sec)
+- Output artifact      : data/ait_ads/processed/ait_ads_features_v2.parquet (82.09 MB)
 ===============================================================================
 """
 
@@ -62,6 +67,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+FEATURE_VERSION = "v2.0"
+
 SCENARIOS = [
     "fox",
     "harrison",
@@ -74,6 +81,7 @@ SCENARIOS = [
 ]
 
 SPECIAL_PORTS = {21, 22, 23, 25, 53, 80, 443, 445, 3306, 3389, 8080, 8443}
+URL_SPECIAL_CHARS = set("/?=%&;|\\~.$*")
 
 CATEGORICAL_COLS = [
     "source_tool",
@@ -87,6 +95,7 @@ CATEGORICAL_COLS = [
 ]
 
 NUMERIC_COLS = [
+    # v1.0 static numeric
     "wazuh_rule_level",
     "rule_firedtimes",
     "suricata_severity_inv",
@@ -104,6 +113,18 @@ NUMERIC_COLS = [
     "aminer_affected_paths_cnt",
     "has_src_ip",
     "has_command_or_url",
+    # v2.0 entropy, DNS/URL & flow ratio features
+    "full_log_entropy",
+    "dns_query_len",
+    "dns_query_entropy",
+    "dns_subdomain_count",
+    "url_len",
+    "url_entropy",
+    "url_special_char_ratio",
+    "flow_bytes_ratio",
+    "flow_bytes_per_pkt_toserver",
+    "flow_bytes_per_pkt_toclient",
+    # v1.0 + v2.0 causal host rolling & burst acceleration
     "delta_t_host_sec",
     "host_cnt_1m",
     "host_cnt_5m",
@@ -111,6 +132,13 @@ NUMERIC_COLS = [
     "host_unique_rules_5m",
     "host_unique_sources_5m",
     "rule_cnt_host_5m",
+    "host_burst_ratio_1m_15m",
+    "host_burst_ratio_5m_15m",
+    # v2.0 causal src_ip rolling features (zero raw IP leakage)
+    "src_ip_cnt_5m",
+    "src_ip_unique_dst_ports_5m",
+    "src_ip_unique_hosts_5m",
+    "src_ip_unique_rules_5m",
 ]
 
 FEATURE_COLS = CATEGORICAL_COLS + NUMERIC_COLS
@@ -141,6 +169,18 @@ def _safe_int(val: Any) -> Optional[int]:
         return int(float(val))
     except (TypeError, ValueError):
         return None
+
+
+def _shannon_entropy(text: str) -> float:
+    if not text:
+        return math.nan
+    n = len(text)
+    counts = Counter(text)
+    ent = 0.0
+    for c in counts.values():
+        p = c / n
+        ent -= p * math.log2(p)
+    return ent
 
 
 def _port_bucket(port: Optional[int]) -> float:
@@ -179,7 +219,21 @@ def _get_phase(sc_intervals: List[Tuple[str, float, float]], epoch: float) -> st
     return "benign"
 
 
-def _parse_wazuh_or_suricata(j: Dict[str, Any]) -> Tuple[float, str, Dict[str, Any]]:
+def _extract_dns_rrname(data: Dict[str, Any]) -> str:
+    dns_obj = data.get("dns")
+    if not isinstance(dns_obj, dict):
+        return ""
+    if isinstance(dns_obj.get("rrname"), str):
+        return dns_obj["rrname"]
+    q = dns_obj.get("query")
+    if isinstance(q, list) and q and isinstance(q[0], dict):
+        return str(q[0].get("rrname") or "")
+    if isinstance(q, dict):
+        return str(q.get("rrname") or "")
+    return ""
+
+
+def _parse_wazuh_or_suricata(j: Dict[str, Any]) -> Tuple[float, str, Optional[str], Optional[int], Dict[str, Any]]:
     rule = j.get("rule") or {}
     desc = rule.get("description") or ""
     is_suri = desc.startswith("Suricata: ")
@@ -215,14 +269,18 @@ def _parse_wazuh_or_suricata(j: Dict[str, Any]) -> Tuple[float, str, Dict[str, A
         flow_btc = _safe_float(flow_obj.get("bytes_toclient"))
         flow_pts = _safe_float(flow_obj.get("pkts_toserver"))
         flow_ptc = _safe_float(flow_obj.get("pkts_toclient"))
-        has_src_ip = 1.0 if data.get("src_ip") else 0.0
-        has_cmd_url = 1.0 if http_obj.get("url") else 0.0
+        src_ip_raw = data.get("src_ip")
+        src_ip_key = str(src_ip_raw) if src_ip_raw else None
+        has_src_ip = 1.0 if src_ip_key else 0.0
+        url_or_cmd = str(http_obj.get("url") or "")
+        has_cmd_url = 1.0 if url_or_cmd else 0.0
+        dns_name = _extract_dns_rrname(data)
+        log_text_for_ent = full_log or str(alert_obj.get("signature") or "")
     else:
         rule_id = f"wazuh:{rule.get('id', 'unknown')}"
         suricata_severity_inv = math.nan
         src_port = _safe_int(data.get("srcport"))
         dest_port = _safe_int(data.get("dstport"))
-        # Wazuh Apache decoder stores HTTP status code in data.id
         id_int = _safe_int(data.get("id"))
         http_status = float(id_int) if id_int is not None and 100 <= id_int <= 599 else math.nan
         proto = str(data.get("protocol") or "none").upper()
@@ -231,8 +289,43 @@ def _parse_wazuh_or_suricata(j: Dict[str, Any]) -> Tuple[float, str, Dict[str, A
         flow_btc = math.nan
         flow_pts = math.nan
         flow_ptc = math.nan
-        has_src_ip = 1.0 if data.get("srcip") else 0.0
-        has_cmd_url = 1.0 if (data.get("command") or data.get("url")) else 0.0
+        src_ip_raw = data.get("srcip")
+        src_ip_key = str(src_ip_raw) if src_ip_raw else None
+        has_src_ip = 1.0 if src_ip_key else 0.0
+        url_or_cmd = str(data.get("url") or data.get("command") or "")
+        has_cmd_url = 1.0 if url_or_cmd else 0.0
+        dns_name = ""
+        log_text_for_ent = full_log
+
+    # Flow ratios (v2.0)
+    flow_bytes_ratio = (
+        flow_bts / (flow_btc + 1.0)
+        if not (math.isnan(flow_bts) or math.isnan(flow_btc))
+        else math.nan
+    )
+    flow_bpp_s = (
+        flow_bts / (flow_pts + 1.0)
+        if not (math.isnan(flow_bts) or math.isnan(flow_pts))
+        else math.nan
+    )
+    flow_bpp_c = (
+        flow_btc / (flow_ptc + 1.0)
+        if not (math.isnan(flow_btc) or math.isnan(flow_ptc))
+        else math.nan
+    )
+
+    # DNS & URL/command stats (v2.0)
+    dns_len = float(len(dns_name)) if dns_name else math.nan
+    dns_ent = _shannon_entropy(dns_name) if dns_name else math.nan
+    dns_sub = float(dns_name.count(".")) if dns_name else math.nan
+
+    url_len = float(len(url_or_cmd)) if url_or_cmd else math.nan
+    url_ent = _shannon_entropy(url_or_cmd) if url_or_cmd else math.nan
+    url_spec = (
+        float(sum(1 for ch in url_or_cmd if ch in URL_SPECIAL_CHARS) / len(url_or_cmd))
+        if url_or_cmd
+        else math.nan
+    )
 
     rec = {
         "source_tool": source_tool,
@@ -260,11 +353,21 @@ def _parse_wazuh_or_suricata(j: Dict[str, Any]) -> Tuple[float, str, Dict[str, A
         "aminer_affected_paths_cnt": math.nan,
         "has_src_ip": has_src_ip,
         "has_command_or_url": has_cmd_url,
+        "full_log_entropy": _shannon_entropy(log_text_for_ent[:512]) if log_text_for_ent else math.nan,
+        "dns_query_len": dns_len,
+        "dns_query_entropy": dns_ent,
+        "dns_subdomain_count": dns_sub,
+        "url_len": url_len,
+        "url_entropy": url_ent,
+        "url_special_char_ratio": url_spec,
+        "flow_bytes_ratio": flow_bytes_ratio,
+        "flow_bytes_per_pkt_toserver": flow_bpp_s,
+        "flow_bytes_per_pkt_toclient": flow_bpp_c,
     }
-    return ts_epoch, host_key, rec
+    return ts_epoch, host_key, src_ip_key, dest_port, rec
 
 
-def _parse_aminer(j: Dict[str, Any]) -> Tuple[float, str, Dict[str, Any]]:
+def _parse_aminer(j: Dict[str, Any]) -> Tuple[float, str, Optional[str], Optional[int], Dict[str, Any]]:
     ac = j.get("AnalysisComponent") if isinstance(j.get("AnalysisComponent"), dict) else {}
     ld = j.get("LogData") if isinstance(j.get("LogData"), dict) else {}
     am = j.get("AMiner") if isinstance(j.get("AMiner"), dict) else {}
@@ -308,8 +411,18 @@ def _parse_aminer(j: Dict[str, Any]) -> Tuple[float, str, Dict[str, Any]]:
         "aminer_affected_paths_cnt": float(len(paths)) if isinstance(paths, list) else 0.0,
         "has_src_ip": 0.0,
         "has_command_or_url": 0.0,
+        "full_log_entropy": _shannon_entropy(raw_log[:512]) if raw_log else math.nan,
+        "dns_query_len": math.nan,
+        "dns_query_entropy": math.nan,
+        "dns_subdomain_count": math.nan,
+        "url_len": math.nan,
+        "url_entropy": math.nan,
+        "url_special_char_ratio": math.nan,
+        "flow_bytes_ratio": math.nan,
+        "flow_bytes_per_pkt_toserver": math.nan,
+        "flow_bytes_per_pkt_toclient": math.nan,
     }
-    return ts_epoch, host_key, rec
+    return ts_epoch, host_key, None, None, rec
 
 
 def _process_scenario(
@@ -317,7 +430,7 @@ def _process_scenario(
     raw_dir: pathlib.Path,
     sc_intervals: List[Tuple[str, float, float]],
 ) -> pd.DataFrame:
-    events: List[Tuple[float, int, str, Dict[str, Any]]] = []
+    events: List[Tuple[float, int, str, Optional[str], Optional[int], Dict[str, Any]]] = []
     seq = 0
 
     with open(raw_dir / f"{scenario}_wazuh.json", encoding="utf-8") as wf:
@@ -325,8 +438,8 @@ def _process_scenario(
             line = line.strip()
             if not line or "The average number" in line or not line.startswith("{"):
                 continue
-            ts_epoch, host_key, rec = _parse_wazuh_or_suricata(json.loads(line))
-            events.append((ts_epoch, seq, host_key, rec))
+            ts_epoch, host_key, src_ip_key, dest_port, rec = _parse_wazuh_or_suricata(json.loads(line))
+            events.append((ts_epoch, seq, host_key, src_ip_key, dest_port, rec))
             seq += 1
 
     with open(raw_dir / f"{scenario}_aminer.json", encoding="utf-8") as af:
@@ -334,11 +447,11 @@ def _process_scenario(
             line = line.strip()
             if not line or not line.startswith("{"):
                 continue
-            ts_epoch, host_key, rec = _parse_aminer(json.loads(line))
-            events.append((ts_epoch, seq, host_key, rec))
+            ts_epoch, host_key, src_ip_key, dest_port, rec = _parse_aminer(json.loads(line))
+            events.append((ts_epoch, seq, host_key, src_ip_key, dest_port, rec))
             seq += 1
 
-    # Chronological order for causal sliding windows (no future leakage)
+    # Chronological order for strictly causal sliding windows (no future leakage)
     events.sort(key=lambda item: (item[0], item[1]))
 
     host_last_ts: Dict[str, float] = {}
@@ -348,8 +461,14 @@ def _process_scenario(
     rules_5m: Dict[str, Counter] = defaultdict(Counter)
     sources_5m: Dict[str, Counter] = defaultdict(Counter)
 
+    # Causal src_ip 5-min windows (v2.0)
+    src_q_5m: Dict[str, deque] = defaultdict(deque)
+    src_ports_5m: Dict[str, Counter] = defaultdict(Counter)
+    src_hosts_5m: Dict[str, Counter] = defaultdict(Counter)
+    src_rules_5m: Dict[str, Counter] = defaultdict(Counter)
+
     rows: List[Dict[str, Any]] = []
-    for ts_epoch, _, host_key, rec in events:
+    for ts_epoch, _, host_key, src_ip_key, dest_port, rec in events:
         prev_ts = host_last_ts.get(host_key)
         delta_t = min(3600.0, max(0.0, ts_epoch - prev_ts)) if prev_ts is not None else 3600.0
         host_last_ts[host_key] = ts_epoch
@@ -380,20 +499,59 @@ def _process_scenario(
         rule_id = rec["rule_id"]
         src_tool = rec["source_tool"]
 
-        # Strictly backward-looking counts (before appending current event, +1 or prior count)
+        cnt1 = float(len(dq1))
+        cnt5 = float(len(dq5))
+        cnt15 = float(len(dq15))
+
         rec["delta_t_host_sec"] = delta_t
-        rec["host_cnt_1m"] = float(len(dq1))
-        rec["host_cnt_5m"] = float(len(dq5))
-        rec["host_cnt_15m"] = float(len(dq15))
+        rec["host_cnt_1m"] = cnt1
+        rec["host_cnt_5m"] = cnt5
+        rec["host_cnt_15m"] = cnt15
         rec["host_unique_rules_5m"] = float(len(rc5))
         rec["host_unique_sources_5m"] = float(len(sc5))
         rec["rule_cnt_host_5m"] = float(rc5.get(rule_id, 0))
+        rec["host_burst_ratio_1m_15m"] = cnt1 / (cnt15 / 15.0 + 1.0)
+        rec["host_burst_ratio_5m_15m"] = cnt5 / (cnt15 / 3.0 + 1.0)
 
         dq1.append(ts_epoch)
         dq5.append((ts_epoch, rule_id, src_tool))
         dq15.append(ts_epoch)
         rc5[rule_id] += 1
         sc5[src_tool] += 1
+
+        if src_ip_key is not None:
+            sdq = src_q_5m[src_ip_key]
+            sp = src_ports_5m[src_ip_key]
+            sh = src_hosts_5m[src_ip_key]
+            sr = src_rules_5m[src_ip_key]
+            while sdq and sdq[0][0] < c_5m:
+                _, o_port, o_host, o_rule = sdq.popleft()
+                if o_port is not None:
+                    sp[o_port] -= 1
+                    if sp[o_port] <= 0:
+                        del sp[o_port]
+                sh[o_host] -= 1
+                if sh[o_host] <= 0:
+                    del sh[o_host]
+                sr[o_rule] -= 1
+                if sr[o_rule] <= 0:
+                    del sr[o_rule]
+
+            rec["src_ip_cnt_5m"] = float(len(sdq))
+            rec["src_ip_unique_dst_ports_5m"] = float(len(sp))
+            rec["src_ip_unique_hosts_5m"] = float(len(sh))
+            rec["src_ip_unique_rules_5m"] = float(len(sr))
+
+            sdq.append((ts_epoch, dest_port, host_key, rule_id))
+            if dest_port is not None:
+                sp[dest_port] += 1
+            sh[host_key] += 1
+            sr[rule_id] += 1
+        else:
+            rec["src_ip_cnt_5m"] = math.nan
+            rec["src_ip_unique_dst_ports_5m"] = math.nan
+            rec["src_ip_unique_hosts_5m"] = math.nan
+            rec["src_ip_unique_rules_5m"] = math.nan
 
         phase = _get_phase(sc_intervals, ts_epoch)
         rec["scenario_id"] = scenario
@@ -419,7 +577,7 @@ def run_preprocessing(data_dir: pathlib.Path) -> pathlib.Path:
     labels_csv = data_dir / "labels.csv"
     out_dir = data_dir / "processed"
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / "ait_ads_features_v1.parquet"
+    out_path = out_dir / "ait_ads_features_v2.parquet"
 
     intervals = _load_intervals(labels_csv)
     frames: List[pd.DataFrame] = []
@@ -427,14 +585,14 @@ def run_preprocessing(data_dir: pathlib.Path) -> pathlib.Path:
         s_t0 = time.perf_counter()
         df_sc = _process_scenario(sc, raw_dir, intervals[sc])
         dt = time.perf_counter() - s_t0
-        print(f"[M1] {sc:16s}: {len(df_sc):7d} rows in {dt:5.2f}s ({len(df_sc)/dt:,.0f} ev/s)")
+        print(f"[M1 v2] {sc:16s}: {len(df_sc):7d} rows in {dt:5.2f}s ({len(df_sc)/dt:,.0f} ev/s)")
         frames.append(df_sc)
 
     full_df = pd.concat(frames, ignore_index=True)
     full_df.to_parquet(out_path, index=False, compression="snappy")
     total_dt = time.perf_counter() - t0
     size_mb = out_path.stat().st_size / (1024 * 1024)
-    print(f"[M1] Saved {len(full_df):,} rows -> {out_path} ({size_mb:.2f} MB) in {total_dt:.2f}s ({len(full_df)/total_dt:,.0f} ev/s)")
+    print(f"[M1 v2] Saved {len(full_df):,} rows ({len(FEATURE_COLS)} features) -> {out_path} ({size_mb:.2f} MB) in {total_dt:.2f}s ({len(full_df)/total_dt:,.0f} ev/s)")
     return out_path
 
 
