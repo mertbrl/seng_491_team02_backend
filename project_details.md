@@ -265,7 +265,14 @@ Both repositories are cloned locally under `c:\Users\MertPC\workspace\seng_491\`
 | --- | --- | --- |
 | **Runtime DB Driver** | `main.py` still executes against SQLite (`skeleton.db`); PostgreSQL 15+ schema/roles live in `db/init/` + `docker-compose.yml` | Wire `main.py` & workers to PostgreSQL 15+ (`psycopg`) using the 4 DB roles (`SR-6`, `DR-2`) |
 | **Feedback Edit Route** | `PUT /feedback/{feedback_id}` | SDD §3.4/SRS §3.1.4 specifies `POST /feedback` creating new version |
-| **Core Modules (M1–M7)** | Job stubs (`202` queued) and heuristic/stub explanations | Full M1 ingestion, M2–M3 LightGBM + TreeSHAP, M4 ELECTRA, M5 correlation, M6 isolated Ollama + ATT&CK RAG, M7 evaluation & PDF export |
+| **Core Modules (M1–M7)** | Standalone M1 (`backend/ml/m1_preprocess.py`) + M2/M3 LightGBM LOSO-CV baseline (`backend/ml/m2_train_lgbm.py`) implemented; M4–M7 & API job wiring still pending | Full M1–M9 integrated pipeline via FastAPI background jobs + isolated M6 Ollama worker |
+
+#### M1 + M2 LightGBM Baseline Results (v1.0 on Full AIT-ADS, 2,655,821 Alerts)
+- **M1 (`backend/ml/m1_preprocess.py`):** Streams 8 scenarios (`2,293,628` Wazuh, `306,635` nested Suricata, `55,558` AMiner), excludes leakage fields (`host`, IPs, `ts_utc`, `scenario_id`, `rule.mitre`), extracts 32 features (8 categorical, 17 static, 7 causal backward-looking rolling window), labels via `labels.csv` (`time_label`), writes `data/ait_ads/processed/ait_ads_features_v1.parquet` (`43.48 MB` in `50.19s`, `52,919 ev/s`).
+- **M2 (`backend/ml/m2_train_lgbm.py`):** 8-fold LOSO-CV (`random_seed=42`), train-only categorical vocab (`__UNK__=0`), tempered phase-balanced train weights, Platt scaling + validation F1 `θ` selection, TreeSHAP verified (`2.048 ms/event`).
+- **8-Fold Mean (Calibrated `θ`):** `Precision=0.9962`, `Recall=0.9373`, `F1=0.9651`, `PR-AUC=0.9582`, `ROC-AUC=0.9706`, `FPR=0.0005`, CPU throughput `672,777 ev/s`.
+- **Strong Phases/Sources (ML Path):** `dirb` (`99.87%`), `wpscan` (`99.69%`), `privilege_escalation` (`72.51%`), `service_scans` (`53.14%`); `wazuh` (`99.24%`), `aminer` (`99.18%`).
+- **Weak/Missed Phases/Sources (Target for Feature Tuning & M4 NLP Path):** `service_stop` (`23.81%`), `webshell` (`17.36%`), `reverse_shell` (`7.32%`), `cracking` (`0.37%`), `dnsteal` (`0.00%`), `network_scans` (`0.00%`); `suricata` (`2.94%`). Driven by `time_label` background-noise overlap in long windows and text-hidden low-volume payloads.
 
 ### 11.2 Frontend (`seng_491_team02_frontend/`, `main` + Step 0 RBAC)
 

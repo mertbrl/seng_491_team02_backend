@@ -16,3 +16,6 @@ frontend/dist/
 .env
 .env.*
 !.env.example
+
+# Local benchmark datasets (read-only mount for Docker Compose)
+data/
