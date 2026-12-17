@@ -1,0 +1,47 @@
+{
+  "incident_id": "INC-0041",
+  "what_happened": "Web-srv-02'den, 203.0.113.77 IP'sinden, wp-content/uploads/2022/01/img_7f3.php dosyasına HTTP GET istekleri yapıldı. İlk istekte 'whoami' parametresi, ikinci istekte 'cat+/etc/passwd' parametresi kullanıldı ve her iki istekte de 200 HTTP yanıt kodu alındı.",
+  "evidence": [
+    {
+      "ref": "EVT-1",
+      "statement": "203.0.113.77 IP'sinden wp-content/uploads/2022/01/img_7f3.php dosyasına 'whoami' parametresi ile HTTP GET isteği yapıldı."
+    },
+    {
+      "ref": "EVT-2",
+      "statement": "203.0.113.77 IP'sinden wp-content/uploads/2022/01/img_7f3.php dosyasına 'cat+/etc/passwd' parametresi ile HTTP GET isteği yapıldı."
+    },
+    {
+      "ref": "TXT-1",
+      "statement": "Analyzed text indicates potential malicious activity due to the usage of PHP files in the uploads directory and suspicious parameters like 'whoami' and 'cat+/etc/passwd'."
+    }
+  ],
+  "why_flagged": "Risk skoru, 0.318 olarak belirlendi ve bu değer 0.65'e göre düşük olduğu için otomatik olarak tespit edilmedi. Ancak metin sınıflandırıcı, metin_prob değeri 0.91 ve text_threshold değeri 0.55 olduğunda, analiz edilen metinde şüpheli görünen 'whoami' ve 'cat+/etc/passwd' gibi parametrelerin kullanımı nedeniyle uyarı verdi.",
+  "recommended_steps": [
+    "Web sunucusu üzerinde img_7f3.php gibi şüpheli PHP dosyalarını incelemeyi ve bunların içeriğini analiz etmeyi",
+    "203.0.113.77 IP'sinden gelen tüm trafik üzerinde daha detaylı bir inceleme yapmayı",
+    "Web uygulamasının güvenlik güncellemelerini kontrol etmeyi ve gerekli durumlarda güncellemeleri uygulamayı"
+  ],
+  "attack_techniques": [
+    {
+      "id": "T1505.003",
+      "name": "Web Shell",
+      "rationale": "Sistemde komutlar çalıştırmak için web sunucusuna yerleştirilmiş bir skript."
+    },
+    {
+      "id": "T1059",
+      "name": "Command and Scripting Interpreter",
+      "rationale": "Sistem üzerinde komutlar veya skripleri çalıştırmak."
+    },
+    {
+      "id": "T1190",
+      "name": "Exploit Public-Facing Application",
+      "rationale": "İnternet-açıktan bir uygulamadaki bir zayıflığı kullanarak erişim sağlamak."
+    }
+  ],
+  "severity": "medium",
+  "language": "tr",
+  "verification_status": "verified",
+  "model": "foundation-sec",
+  "attempts": 1,
+  "latency_s": 18.8
+}

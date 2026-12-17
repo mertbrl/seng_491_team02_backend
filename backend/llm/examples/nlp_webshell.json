@@ -1,0 +1,58 @@
+{
+  "_note": "SAMPLE DATA: written by hand. The score and the text probability do not come from a trained model.",
+  "incident_id": "INC-0041",
+  "host": "web-srv-02",
+  "path": "NLP",
+  "risk_score": 0.318,
+  "threshold": 0.65,
+  "text_finding": {
+    "ref": "TXT-1",
+    "model": "text classifier (ELECTRA)",
+    "text_prob": 0.91,
+    "text_threshold": 0.55,
+    "analyzed_event": "EVT-1"
+  },
+  "alerts": [
+    {
+      "ref": "EVT-1",
+      "ts_utc": "2022-01-14T10:14:07Z",
+      "source_tool": "suricata",
+      "rule_level": 3,
+      "rule_description": "HTTP request to PHP file in uploads directory",
+      "count": 1,
+      "text": "GET /wp-content/uploads/2022/01/img_7f3.php?c=whoami HTTP/1.1 200 from 203.0.113.77"
+    },
+    {
+      "ref": "EVT-2",
+      "ts_utc": "2022-01-14T10:14:52Z",
+      "source_tool": "suricata",
+      "rule_level": 3,
+      "rule_description": "HTTP request to PHP file in uploads directory",
+      "count": 1,
+      "text": "GET /wp-content/uploads/2022/01/img_7f3.php?c=cat+/etc/passwd HTTP/1.1 200 from 203.0.113.77"
+    }
+  ],
+  "attributions": [],
+  "attack_entries": [
+    {
+      "id": "T1505.003",
+      "name": "Server Software Component: Web Shell",
+      "description": "Placing a script on a web server to run commands through web requests."
+    },
+    {
+      "id": "T1059",
+      "name": "Command and Scripting Interpreter",
+      "description": "Running commands or scripts on a system."
+    },
+    {
+      "id": "T1190",
+      "name": "Exploit Public-Facing Application",
+      "description": "Using a weakness in an internet-facing application to gain access."
+    },
+    {
+      "id": "T1087",
+      "name": "Account Discovery",
+      "description": "Listing accounts on a system."
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "incident_id": "INC-0042",
+  "what_happened": "2022-01-14T10:12:04Z'de intranet-01'den 192.0.2.45 IP'sinden sistemlere erişim sağlamak için brute force denemesi yapıldı. 10:15:19Z'de de aynı IP'den 198.51.100.10'a yönelik SSH taraması gerçekleştirildi. 10:22:41Z'de ise intranet-01'e başarıyla giriş yapıldı.",
+  "evidence": [
+    {
+      "ref": "EVT-1",
+      "statement": "Failed password for invalid user admin from 192.0.2.45 port 52144 ssh2"
+    },
+    {
+      "ref": "EVT-2",
+      "statement": "TCP 192.0.2.45:52210 -> 198.51.100.10:22"
+    },
+    {
+      "ref": "EVT-3",
+      "statement": "Accepted password for backup from 192.0.2.45 port 53990 ssh2"
+    },
+    {
+      "ref": "SHAP-1",
+      "statement": "wazuh_rule_level özelliği 10 değerine sahip ve 0.41 SHAP skoruna sahip."
+    },
+    {
+      "ref": "SHAP-2",
+      "statement": "host_cnt_5m özelliği 27 değerine sahip ve 0.29 SHAP skoruna sahip."
+    }
+  ],
+  "why_flagged": "Risk skoru 0.942 ve eşiği 0.65 geçmiştir. En büyük SHAP değerine sahip olan 'wazuh_rule_level' özelliği 10 değerine sahip olup, risk skorunu yükseltmiştir. İkinci büyük SHAP değerine sahip olan 'host_cnt_5m' özelliği 27 değerine sahip olup, risk skorunu daha da yükseltmiştir.",
+  "recommended_steps": [
+    "İlgili IP adresi 192.0.2.45'in erişim kayıtlarını detaylı olarak incelemeli ve olası brute force girişimlerini tespit etmeli.",
+    "SSH taraması (EVT-2) yapan IP'nin diğer ağ etkinliklerini ve potansiyel olarak zararlı davranışları araştırmalı.",
+    "Giriş yapan kullanıcı 'backup' ve başarılı giriş (EVT-3) olayını inceleyip, bu kullanıcı hesabının güvenliğini sağlamalı."
+  ],
+  "attack_techniques": [
+    {
+      "id": "T1110",
+      "name": "Brute Force",
+      "rationale": "EVT-1'deki brute force girişimleri bu tehniği işaret etmektedir."
+    },
+    {
+      "id": "T1021.004",
+      "name": "Remote Services: SSH",
+      "rationale": "EVT-3'deki SSH ile yapılan başarılı giriş bu tehniği işaret etmektedir."
+    }
+  ],
+  "severity": "high",
+  "language": "tr",
+  "verification_status": "verified",
+  "model": "foundation-sec",
+  "attempts": 1,
+  "latency_s": 19.4
+}

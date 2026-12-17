@@ -1,0 +1,49 @@
+{
+  "incident_id": "INC-0042",
+  "what_happened": "On 2022-01-14 at 10:12:04Z, from IP 192.0.2.45, there were 25 failed attempts to login as the invalid user 'admin' using SSH. At 10:15:19Z, the same IP performed a potential SSH scan on 198.51.100.10. Finally, at 10:22:41Z, a successful authentication was logged for the user 'backup' from the same IP 192.0.2.45.",
+  "evidence": [
+    {
+      "ref": "EVT-1",
+      "statement": "Failed password attempts for invalid user 'admin' from IP 192.0.2.45."
+    },
+    {
+      "ref": "EVT-2",
+      "statement": "Potential SSH scan from IP 192.0.2.45 to 198.51.100.10."
+    },
+    {
+      "ref": "EVT-3",
+      "statement": "Successful authentication for user 'backup' from IP 192.0.2.45."
+    },
+    {
+      "ref": "SHAP-1",
+      "statement": "The 'wazuh_rule_level' with a value of 10 had a SHAP value of 0.41, indicating a significant contribution to the risk score."
+    },
+    {
+      "ref": "SHAP-2",
+      "statement": "The 'host_cnt_5m' with a value of 27 had a SHAP value of 0.29, contributing to the risk score."
+    }
+  ],
+  "why_flagged": "The incident was flagged due to a high risk score of 0.942, which exceeded the threshold of 0.65. The two features with the largest SHAP values that raised the score were 'wazuh_rule_level' with a value of 10 and 'host_cnt_5m' with a value of 27. These features contributed significantly to the risk assessment.",
+  "recommended_steps": [
+    "Investigate the source IP 192.0.2.45 for any unauthorized access or malicious activities.",
+    "Review the authentication logs for user 'backup' to ensure it was a legitimate access and not compromised."
+  ],
+  "attack_techniques": [
+    {
+      "id": "T1110",
+      "name": "Brute Force",
+      "rationale": "The repeated failed login attempts for an invalid user 'admin' suggest a brute force attack."
+    },
+    {
+      "id": "T1021.004",
+      "name": "Remote Services: SSH",
+      "rationale": "The successful authentication for user 'backup' via SSH indicates potential use of valid accounts."
+    }
+  ],
+  "severity": "medium",
+  "language": "en",
+  "verification_status": "verified",
+  "model": "foundation-sec",
+  "attempts": 2,
+  "latency_s": 42.4
+}

@@ -1,0 +1,85 @@
+{
+  "_note": "SAMPLE DATA: written by hand. The score and SHAP values do not come from a trained model.",
+  "incident_id": "INC-0042",
+  "host": "intranet-01",
+  "path": "ML",
+  "risk_score": 0.942,
+  "threshold": 0.65,
+  "alerts": [
+    {
+      "ref": "EVT-1",
+      "ts_utc": "2022-01-14T10:12:04Z",
+      "source_tool": "wazuh",
+      "rule_level": 10,
+      "rule_description": "sshd: brute force trying to get access to the system",
+      "count": 25,
+      "text": "Failed password for invalid user admin from 192.0.2.45 port 52144 ssh2"
+    },
+    {
+      "ref": "EVT-2",
+      "ts_utc": "2022-01-14T10:15:19Z",
+      "source_tool": "suricata",
+      "rule_level": 6,
+      "rule_description": "Potential SSH scan",
+      "count": 1,
+      "text": "TCP 192.0.2.45:52210 -> 198.51.100.10:22"
+    },
+    {
+      "ref": "EVT-3",
+      "ts_utc": "2022-01-14T10:22:41Z",
+      "source_tool": "wazuh",
+      "rule_level": 3,
+      "rule_description": "sshd: authentication success",
+      "count": 1,
+      "text": "Accepted password for backup from 192.0.2.45 port 53990 ssh2"
+    }
+  ],
+  "attributions": [
+    {
+      "ref": "SHAP-1",
+      "feature": "wazuh_rule_level",
+      "value": 10,
+      "shap": 0.41
+    },
+    {
+      "ref": "SHAP-2",
+      "feature": "host_cnt_5m",
+      "value": 27,
+      "shap": 0.29
+    },
+    {
+      "ref": "SHAP-3",
+      "feature": "host_burst_ratio_5m_15m",
+      "value": 0.93,
+      "shap": 0.14
+    },
+    {
+      "ref": "SHAP-4",
+      "feature": "full_log_len",
+      "value": 71,
+      "shap": -0.06
+    }
+  ],
+  "attack_entries": [
+    {
+      "id": "T1110",
+      "name": "Brute Force",
+      "description": "Trying many passwords to gain access to accounts."
+    },
+    {
+      "id": "T1078",
+      "name": "Valid Accounts",
+      "description": "Using credentials of existing accounts to get or keep access."
+    },
+    {
+      "id": "T1021.004",
+      "name": "Remote Services: SSH",
+      "description": "Using SSH with valid accounts to log in to remote machines."
+    },
+    {
+      "id": "T1046",
+      "name": "Network Service Discovery",
+      "description": "Scanning for services running on remote hosts."
+    }
+  ]
+}

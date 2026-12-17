@@ -1,0 +1,48 @@
+{
+  "incident_id": "INC-0041",
+  "what_happened": "On 2022-01-14 at 10:14:07Z, from IP 203.0.113.77, a GET request was made to /wp-content/uploads/2022/01/img_7f3.php with a parameter 'c=whoami' on web-srv-02. This was followed by another request at 10:14:52Z with 'c=cat+/etc/passwd'. Both requests targeted PHP files in the uploads directory.",
+  "evidence": [
+    {
+      "ref": "EVT-1",
+      "statement": "A GET request to a PHP file in the uploads directory with suspicious parameters 'c=whoami'."
+    },
+    {
+      "ref": "EVT-2",
+      "statement": "A GET request to a PHP file in the uploads directory with suspicious parameters 'c=cat+/etc/passwd'."
+    },
+    {
+      "ref": "TXT-1",
+      "statement": "The text classifier identified potential malicious activity in the log data."
+    }
+  ],
+  "why_flagged": "The risk score was 0.318, which is below the threshold of 0.65, so the numeric model did not flag it. However, the text classifier flagged it because the text probability (text_prob) reached 0.91, surpassing the text threshold of 0.55. The request text appears malicious due to the suspicious parameters 'c=whoami' and 'c=cat+/etc/passwd', which are indicative of attempts to gather system information and execute system commands, respectively.",
+  "recommended_steps": [
+    "Investigate the source IP 203.0.113.77 for any other suspicious activities.",
+    "Review the web server logs for any unauthorized access or modifications.",
+    "Check the integrity of the PHP files in the uploads directory for potential web shell presence.",
+    "Analyze the system for any signs of account discovery or command execution."
+  ],
+  "attack_techniques": [
+    {
+      "id": "T1505.003",
+      "name": "Server Software Component: Web Shell",
+      "rationale": "The requests to PHP files in the uploads directory with suspicious parameters could indicate an attempt to deploy a web shell."
+    },
+    {
+      "id": "T1059",
+      "name": "Command and Scripting Interpreter",
+      "rationale": "The 'c=whoami' and 'c=cat+/etc/passwd' parameters suggest attempts to execute commands and gather system information."
+    },
+    {
+      "id": "T1190",
+      "name": "Exploit Public-Facing Application",
+      "rationale": "The exploitation of a weakness in the web application to execute the suspicious requests."
+    }
+  ],
+  "severity": "medium",
+  "language": "en",
+  "verification_status": "verified",
+  "model": "foundation-sec",
+  "attempts": 1,
+  "latency_s": 18.0
+}
