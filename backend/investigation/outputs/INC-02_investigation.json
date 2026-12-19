@@ -1,0 +1,360 @@
+{
+  "incident_id": "INC-02",
+  "mode": "investigation",
+  "report": {
+    "summary": "Incident INC-02: Potential Malicious Activity on web-01",
+    "timeline": [
+      {
+        "time": "09:40",
+        "ref": "AL-010",
+        "event": "Suspicious inbound to mySQL port 3306 detected by suricata"
+      },
+      {
+        "time": "09:40",
+        "ref": "AL-011",
+        "event": "Another suspicious inbound to mySQL port 3306 detected by suricata"
+      },
+      {
+        "time": "09:40",
+        "ref": "AL-012",
+        "event": "Yet another suspicious inbound to mySQL port 3306 detected by suricata"
+      },
+      {
+        "time": "09:44",
+        "ref": "AL-013",
+        "event": "Web server 400 error code detected by wazuh"
+      },
+      {
+        "time": "09:44",
+        "ref": "AL-014",
+        "event": "Another web server 400 error code detected by wazuh"
+      },
+      {
+        "time": "09:45",
+        "ref": "AL-015",
+        "event": "Yet another web server 400 error code detected by wazuh"
+      },
+      {
+        "time": "09:46",
+        "ref": "AL-016",
+        "event": "Another web server 400 error code detected by wazuh"
+      },
+      {
+        "time": "09:47",
+        "ref": "AL-017",
+        "event": "Another web server 400 error code detected by wazuh"
+      }
+    ],
+    "evidence_for_attack": [
+      {
+        "ref": "AL-018",
+        "statement": "ET WEB_SERVER WebShell Generic - cmd parameter detected by suricata at 09:52"
+      },
+      {
+        "ref": "AL-019",
+        "statement": "ET POLICY Outbound connection to non-standard port 4444 detected by suricata at 09:55"
+      },
+      {
+        "ref": "AL-021",
+        "statement": "Three failed attempts to run sudo detected by wazuh at 10:01"
+      },
+      {
+        "ref": "AL-022",
+        "statement": "User successfully changed UID to root detected by wazuh at 10:03"
+      },
+      {
+        "ref": "LOG-5",
+        "statement": "GET request to /wp-content/uploads/2026/12/thumb.php?cmd=id at 09:52"
+      },
+      {
+        "ref": "LOG-6",
+        "statement": "GET request to /wp-content/uploads/2026/12/thumb.php?cmd=cat+/etc/passwd at 09:52"
+      }
+    ],
+    "evidence_for_normal_activity": [
+      {
+        "ref": "LOG-4",
+        "statement": "Legitimate POST request to /wp-admin/admin-ajax.php at 09:51"
+      },
+      {
+        "ref": "LOG-7",
+        "statement": "WPScan scanning activity at 09:44"
+      },
+      {
+        "ref": "LOG-8",
+        "statement": "WPScan scanning activity at 09:44"
+      },
+      {
+        "ref": "LOG-9",
+        "statement": "WPScan scanning activity at 09:44"
+      },
+      {
+        "ref": "LOG-10",
+        "statement": "WPScan scanning activity at 09:44"
+      },
+      {
+        "ref": "LOG-11",
+        "statement": "WPScan scanning activity at 09:45"
+      }
+    ],
+    "gaps": [
+      "No network flows or authentication events found for the IP 203.0.113.66 other than those listed",
+      "No DNS queries found for the IP 203.0.113.66",
+      "No web requests found for the IP 203.0.113.66 other than those listed"
+    ],
+    "verdict": "malicious",
+    "confidence": "medium",
+    "attack_type": "WebShell activity and privilege escalation attempt",
+    "recommended_steps": [
+      "Conduct a thorough forensic analysis of web-01 to identify the source and extent of the attack.",
+      "Isolate web-01 from the network to prevent further unauthorized access.",
+      "Restore the system from a known good backup if any compromise is confirmed.",
+      "Update and patch the web server and its associated applications to mitigate known vulnerabilities."
+    ]
+  },
+  "verification": "verified",
+  "problems": [],
+  "attempts": 2,
+  "steps": [
+    {
+      "tool": "auth_events",
+      "args": {
+        "host": "web-01"
+      },
+      "result": "found",
+      "rows": 3,
+      "total": 3,
+      "refs": [
+        "LOG-1",
+        "LOG-2",
+        "LOG-3"
+      ]
+    },
+    {
+      "tool": "auth_lines_with_ip",
+      "args": {
+        "host": "web-01",
+        "ip": "203.0.113.66"
+      },
+      "result": "empty",
+      "rows": 0,
+      "total": 0,
+      "refs": []
+    },
+    {
+      "tool": "web_requests_by_ip",
+      "args": {
+        "ip": "203.0.113.66"
+      },
+      "result": "found",
+      "rows": 8,
+      "total": 17,
+      "refs": [
+        "LOG-4",
+        "LOG-5",
+        "LOG-6",
+        "LOG-7",
+        "LOG-8",
+        "LOG-9",
+        "LOG-10",
+        "LOG-11"
+      ]
+    },
+    {
+      "tool": "network_flows_by_ip",
+      "args": {
+        "ip": "203.0.113.66"
+      },
+      "result": "found",
+      "rows": 7,
+      "total": 7,
+      "refs": [
+        "LOG-12",
+        "LOG-13",
+        "LOG-14",
+        "LOG-15",
+        "LOG-16",
+        "LOG-17",
+        "LOG-18"
+      ]
+    },
+    {
+      "tool": "dns_queries_by_ip",
+      "args": {
+        "ip": "203.0.113.66"
+      },
+      "result": "empty",
+      "rows": 0,
+      "total": 0,
+      "refs": []
+    }
+  ],
+  "evidence": {
+    "LOG-1": {
+      "tool": "auth_events",
+      "ts": "2026-12-18T10:01:00Z",
+      "host": "web-01",
+      "line": "sudo: www-data : user NOT in sudoers ; TTY=pts/0 ; PWD=/tmp ; USER=root ; COMMAND=/bin/bash"
+    },
+    "LOG-2": {
+      "tool": "auth_events",
+      "ts": "2026-12-18T10:03:12Z",
+      "host": "web-01",
+      "line": "su: (to root) www-data on pts/0"
+    },
+    "LOG-3": {
+      "tool": "auth_events",
+      "ts": "2026-12-18T10:03:12Z",
+      "host": "web-01",
+      "line": "su: pam_unix(su:session): session opened for user root by www-data(uid=33)"
+    },
+    "LOG-4": {
+      "tool": "web_requests_by_ip",
+      "ts": "2026-12-18T09:51:30Z",
+      "host": "web-01",
+      "src_ip": "203.0.113.66",
+      "method": "POST",
+      "path": "/wp-admin/admin-ajax.php?action=upload",
+      "status": 200,
+      "user_agent": "python-requests/2.31"
+    },
+    "LOG-5": {
+      "tool": "web_requests_by_ip",
+      "ts": "2026-12-18T09:52:00Z",
+      "host": "web-01",
+      "src_ip": "203.0.113.66",
+      "method": "GET",
+      "path": "/wp-content/uploads/2026/12/thumb.php?cmd=id",
+      "status": 200,
+      "user_agent": "python-requests/2.31"
+    },
+    "LOG-6": {
+      "tool": "web_requests_by_ip",
+      "ts": "2026-12-18T09:52:36Z",
+      "host": "web-01",
+      "src_ip": "203.0.113.66",
+      "method": "GET",
+      "path": "/wp-content/uploads/2026/12/thumb.php?cmd=cat+/etc/passwd",
+      "status": 200,
+      "user_agent": "python-requests/2.31"
+    },
+    "LOG-7": {
+      "tool": "web_requests_by_ip",
+      "ts": "2026-12-18T09:44:00Z",
+      "host": "web-01",
+      "src_ip": "203.0.113.66",
+      "method": "GET",
+      "path": "/wp-json/wp/v2/users",
+      "status": 404,
+      "user_agent": "WPScan v3.8.22"
+    },
+    "LOG-8": {
+      "tool": "web_requests_by_ip",
+      "ts": "2026-12-18T09:44:15Z",
+      "host": "web-01",
+      "src_ip": "203.0.113.66",
+      "method": "GET",
+      "path": "/wp-content/plugins/revslider/",
+      "status": 404,
+      "user_agent": "WPScan v3.8.22"
+    },
+    "LOG-9": {
+      "tool": "web_requests_by_ip",
+      "ts": "2026-12-18T09:44:30Z",
+      "host": "web-01",
+      "src_ip": "203.0.113.66",
+      "method": "GET",
+      "path": "/xmlrpc.php",
+      "status": 404,
+      "user_agent": "WPScan v3.8.22"
+    },
+    "LOG-10": {
+      "tool": "web_requests_by_ip",
+      "ts": "2026-12-18T09:44:45Z",
+      "host": "web-01",
+      "src_ip": "203.0.113.66",
+      "method": "GET",
+      "path": "/xmlrpc.php",
+      "status": 404,
+      "user_agent": "WPScan v3.8.22"
+    },
+    "LOG-11": {
+      "tool": "web_requests_by_ip",
+      "ts": "2026-12-18T09:45:00Z",
+      "host": "web-01",
+      "src_ip": "203.0.113.66",
+      "method": "GET",
+      "path": "/wp-json/wp/v2/users",
+      "status": 404,
+      "user_agent": "WPScan v3.8.22"
+    },
+    "LOG-12": {
+      "tool": "network_flows_by_ip",
+      "ts": "2026-12-18T09:40:00Z",
+      "src_ip": "203.0.113.66",
+      "dest_ip": "172.16.0.10",
+      "dest_port": 21,
+      "proto": "TCP",
+      "bytes": 60
+    },
+    "LOG-13": {
+      "tool": "network_flows_by_ip",
+      "ts": "2026-12-18T09:40:03Z",
+      "src_ip": "203.0.113.66",
+      "dest_ip": "172.16.0.10",
+      "dest_port": 22,
+      "proto": "TCP",
+      "bytes": 60
+    },
+    "LOG-14": {
+      "tool": "network_flows_by_ip",
+      "ts": "2026-12-18T09:40:06Z",
+      "src_ip": "203.0.113.66",
+      "dest_ip": "172.16.0.10",
+      "dest_port": 80,
+      "proto": "TCP",
+      "bytes": 60
+    },
+    "LOG-15": {
+      "tool": "network_flows_by_ip",
+      "ts": "2026-12-18T09:40:09Z",
+      "src_ip": "203.0.113.66",
+      "dest_ip": "172.16.0.10",
+      "dest_port": 443,
+      "proto": "TCP",
+      "bytes": 60
+    },
+    "LOG-16": {
+      "tool": "network_flows_by_ip",
+      "ts": "2026-12-18T09:40:12Z",
+      "src_ip": "203.0.113.66",
+      "dest_ip": "172.16.0.10",
+      "dest_port": 3306,
+      "proto": "TCP",
+      "bytes": 60
+    },
+    "LOG-17": {
+      "tool": "network_flows_by_ip",
+      "ts": "2026-12-18T09:40:15Z",
+      "src_ip": "203.0.113.66",
+      "dest_ip": "172.16.0.10",
+      "dest_port": 8080,
+      "proto": "TCP",
+      "bytes": 60
+    },
+    "LOG-18": {
+      "tool": "network_flows_by_ip",
+      "ts": "2026-12-18T09:55:00Z",
+      "src_ip": "172.16.0.10",
+      "dest_ip": "203.0.113.66",
+      "dest_port": 4444,
+      "proto": "TCP",
+      "bytes": 48210
+    }
+  },
+  "model": "foundation-sec",
+  "latency_s": 67.3,
+  "truth": [
+    "A1"
+  ]
+}

@@ -1,0 +1,189 @@
+{
+  "incident_id": "INC-03",
+  "mode": "investigation",
+  "report": {
+    "summary": "Incident INC-03",
+    "timeline": [
+      {
+        "time": "10:28",
+        "ref": "LOG-1",
+        "event": "sshd: Accepted publickey for ops-admin from 172.16.0.5 port 50122 ssh2"
+      },
+      {
+        "time": "10:28",
+        "ref": "AL-024",
+        "event": "Successful sudo to ROOT executed"
+      },
+      {
+        "time": "10:28",
+        "ref": "LOG-2",
+        "event": "sudo: ops-admin : TTY=pts/1 ; PWD=/home/ops-admin ; USER=root ; COMMAND=/usr/bin/apt-get upgrade -y"
+      },
+      {
+        "time": "10:30",
+        "ref": "AL-025",
+        "event": "Successful sudo to ROOT executed"
+      },
+      {
+        "time": "10:30",
+        "ref": "LOG-3",
+        "event": "sudo: ops-admin : TTY=pts/1 ; PWD=/home/ops-admin ; USER=root ; COMMAND=/bin/systemctl restart nginx"
+      },
+      {
+        "time": "10:32",
+        "ref": "LOG-4",
+        "event": "sshd: Disconnected from user ops-admin 172.16.0.5 port 50122"
+      }
+    ],
+    "evidence_for_attack": [
+      {
+        "ref": "AL-024",
+        "statement": "Successful sudo to ROOT executed"
+      },
+      {
+        "ref": "AL-025",
+        "statement": "Successful sudo to ROOT executed"
+      }
+    ],
+    "evidence_for_normal_activity": [
+      {
+        "ref": "LOG-1",
+        "statement": "sshd: Accepted publickey for ops-admin from 172.16.0.5 port 50122 ssh2"
+      },
+      {
+        "ref": "LOG-2",
+        "statement": "sudo: ops-admin : TTY=pts/1 ; PWD=/home/ops-admin ; USER=root ; COMMAND=/usr/bin/apt-get upgrade -y"
+      },
+      {
+        "ref": "LOG-3",
+        "statement": "sudo: ops-admin : TTY=pts/1 ; PWD=/home/ops-admin ; USER=root ; COMMAND=/bin/systemctl restart nginx"
+      },
+      {
+        "ref": "LOG-4",
+        "statement": "sshd: Disconnected from user ops-admin 172.16.0.5 port 50122"
+      }
+    ],
+    "gaps": [
+      "No network flows or DNS queries associated with IP 172.16.0.5",
+      "No web requests found for IP 172.16.0.5",
+      "Search for 'apt-get upgrade' found only one instance, no further context provided"
+    ],
+    "verdict": "uncertain",
+    "confidence": "low",
+    "attack_type": "unspecified",
+    "recommended_steps": [
+      "Conduct a deeper analysis of the system logs on intranet-01 for any unusual or unauthorized activities.",
+      "Review the user ops-admin's recent activities and check for any other suspicious behavior.",
+      "Investigate the sudo logs for any other unusual or unauthorized root commands.",
+      "Check for any recent changes in the system or configurations that could indicate a compromise."
+    ]
+  },
+  "verification": "verified",
+  "problems": [],
+  "attempts": 2,
+  "steps": [
+    {
+      "tool": "auth_events",
+      "args": {
+        "host": "intranet-01"
+      },
+      "result": "found",
+      "rows": 4,
+      "total": 4,
+      "refs": [
+        "LOG-1",
+        "LOG-2",
+        "LOG-3",
+        "LOG-4"
+      ]
+    },
+    {
+      "tool": "auth_lines_with_ip",
+      "args": {
+        "host": "intranet-01",
+        "ip": "172.16.0.5"
+      },
+      "result": "found",
+      "rows": 2,
+      "total": 2,
+      "refs": [
+        "LOG-1",
+        "LOG-4"
+      ]
+    },
+    {
+      "tool": "web_requests_by_ip",
+      "args": {
+        "ip": "172.16.0.5"
+      },
+      "result": "empty",
+      "rows": 0,
+      "total": 0,
+      "refs": []
+    },
+    {
+      "tool": "network_flows_by_ip",
+      "args": {
+        "ip": "172.16.0.5"
+      },
+      "result": "empty",
+      "rows": 0,
+      "total": 0,
+      "refs": []
+    },
+    {
+      "tool": "dns_queries_by_ip",
+      "args": {
+        "ip": "172.16.0.5"
+      },
+      "result": "empty",
+      "rows": 0,
+      "total": 0,
+      "refs": []
+    },
+    {
+      "tool": "search_text",
+      "args": {
+        "host": "intranet-01",
+        "word": "apt-get upgrade"
+      },
+      "result": "found",
+      "rows": 1,
+      "total": 1,
+      "refs": [
+        "LOG-2"
+      ]
+    }
+  ],
+  "evidence": {
+    "LOG-1": {
+      "tool": "auth_events",
+      "ts": "2026-12-18T10:28:00Z",
+      "host": "intranet-01",
+      "line": "sshd: Accepted publickey for ops-admin from 172.16.0.5 port 50122 ssh2"
+    },
+    "LOG-2": {
+      "tool": "auth_events",
+      "ts": "2026-12-18T10:28:24Z",
+      "host": "intranet-01",
+      "line": "sudo: ops-admin : TTY=pts/1 ; PWD=/home/ops-admin ; USER=root ; COMMAND=/usr/bin/apt-get upgrade -y"
+    },
+    "LOG-3": {
+      "tool": "auth_events",
+      "ts": "2026-12-18T10:30:06Z",
+      "host": "intranet-01",
+      "line": "sudo: ops-admin : TTY=pts/1 ; PWD=/home/ops-admin ; USER=root ; COMMAND=/bin/systemctl restart nginx"
+    },
+    "LOG-4": {
+      "tool": "auth_events",
+      "ts": "2026-12-18T10:32:00Z",
+      "host": "intranet-01",
+      "line": "sshd: Disconnected from user ops-admin 172.16.0.5 port 50122"
+    }
+  },
+  "model": "foundation-sec",
+  "latency_s": 56.0,
+  "truth": [
+    "B2"
+  ]
+}

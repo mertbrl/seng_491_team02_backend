@@ -1,0 +1,250 @@
+{
+  "incident_id": "INC-01",
+  "mode": "investigation",
+  "report": {
+    "summary": "Incident INC-01: Potential Brute Force Attack on Mail Server",
+    "timeline": [
+      {
+        "time": "09:10",
+        "ref": "AL-002",
+        "event": "Dovecot authentication failed for IP 172.16.0.7"
+      },
+      {
+        "time": "09:10",
+        "ref": "AL-003",
+        "event": "Dovecot authentication failed for IP 172.16.0.7"
+      },
+      {
+        "time": "09:10",
+        "ref": "AL-004",
+        "event": "Dovecot authentication failed for IP 172.16.0.7"
+      },
+      {
+        "time": "09:11",
+        "ref": "AL-005",
+        "event": "Dovecot authentication failed for IP 172.16.0.7"
+      },
+      {
+        "time": "09:11",
+        "ref": "AL-006",
+        "event": "Dovecot authentication failed for IP 172.16.0.7"
+      },
+      {
+        "time": "09:12",
+        "ref": "AL-007",
+        "event": "Dovecot authentication failed for IP 172.16.0.7"
+      },
+      {
+        "time": "09:12",
+        "ref": "LOG-9",
+        "event": "Successful Dovecot login for user <lena> from IP 172.16.0.7"
+      }
+    ],
+    "evidence_for_attack": [
+      {
+        "ref": "AL-002",
+        "statement": "Multiple Dovecot authentication failures from IP 172.16.0.7 to 172.16.0.20 within a short period."
+      },
+      {
+        "ref": "LOG-3",
+        "statement": "User <lena> attempted to authenticate but failed (auth failed, 1 attempts) from IP 172.16.0.7."
+      },
+      {
+        "ref": "LOG-4",
+        "statement": "User <lena> attempted to authenticate but failed (auth failed, 1 attempts) from IP 172.16.0.7."
+      },
+      {
+        "ref": "LOG-5",
+        "statement": "User <lena> attempted to authenticate but failed (auth failed, 1 attempts) from IP 172.16.0.7."
+      },
+      {
+        "ref": "LOG-6",
+        "statement": "User <lena> attempted to authenticate but failed (auth failed, 1 attempts) from IP 172.16.0.7."
+      },
+      {
+        "ref": "LOG-7",
+        "statement": "User <lena> attempted to authenticate but failed (auth failed, 1 attempts) from IP 172.16.0.7."
+      }
+    ],
+    "evidence_for_normal_activity": [
+      {
+        "ref": "LOG-1",
+        "statement": "User <staff0> successfully authenticated from IP 172.16.0.41 at 09:00."
+      },
+      {
+        "ref": "LOG-2",
+        "statement": "User <staff1> successfully authenticated from IP 172.16.0.42 at 09:09."
+      },
+      {
+        "ref": "LOG-9",
+        "statement": "User <lena> successfully authenticated from IP 172.16.0.7 at 09:12."
+      }
+    ],
+    "gaps": [
+      "No network flows or web requests were found associated with IP 172.16.0.7.",
+      "No DNS queries were found associated with IP 172.16.0.7.",
+      "The search for other authentication events on mail-01 did not reveal any additional suspicious activity."
+    ],
+    "verdict": "malicious",
+    "confidence": "medium",
+    "attack_type": "Brute Force Attack",
+    "recommended_steps": [
+      "Investigate the source IP 172.16.0.7 for any other signs of malicious activity.",
+      "Review the authentication logs for any other unusual patterns or failed attempts.",
+      "Consider implementing additional security measures such as rate limiting for authentication attempts.",
+      "Monitor the mail server for any future similar incidents."
+    ]
+  },
+  "verification": "verified",
+  "problems": [],
+  "attempts": 2,
+  "steps": [
+    {
+      "tool": "auth_events",
+      "args": {
+        "host": "mail-01"
+      },
+      "result": "found",
+      "rows": 8,
+      "total": 12,
+      "refs": [
+        "LOG-1",
+        "LOG-2",
+        "LOG-3",
+        "LOG-4",
+        "LOG-5",
+        "LOG-6",
+        "LOG-7",
+        "LOG-8"
+      ]
+    },
+    {
+      "tool": "auth_lines_with_ip",
+      "args": {
+        "host": "mail-01",
+        "ip": "172.16.0.7"
+      },
+      "result": "found",
+      "rows": 7,
+      "total": 7,
+      "refs": [
+        "LOG-3",
+        "LOG-4",
+        "LOG-5",
+        "LOG-6",
+        "LOG-7",
+        "LOG-8",
+        "LOG-9"
+      ]
+    },
+    {
+      "tool": "web_requests_by_ip",
+      "args": {
+        "ip": "172.16.0.7"
+      },
+      "result": "empty",
+      "rows": 0,
+      "total": 0,
+      "refs": []
+    },
+    {
+      "tool": "network_flows_by_ip",
+      "args": {
+        "ip": "172.16.0.7"
+      },
+      "result": "empty",
+      "rows": 0,
+      "total": 0,
+      "refs": []
+    },
+    {
+      "tool": "dns_queries_by_ip",
+      "args": {
+        "ip": "172.16.0.7"
+      },
+      "result": "empty",
+      "rows": 0,
+      "total": 0,
+      "refs": []
+    },
+    {
+      "tool": "search_text",
+      "args": {
+        "host": "mail-01",
+        "word": "auth failed"
+      },
+      "result": "found",
+      "rows": 6,
+      "total": 6,
+      "refs": [
+        "LOG-3",
+        "LOG-4",
+        "LOG-5",
+        "LOG-6",
+        "LOG-7",
+        "LOG-8"
+      ]
+    }
+  ],
+  "evidence": {
+    "LOG-1": {
+      "tool": "auth_events",
+      "ts": "2026-12-18T09:00:11Z",
+      "host": "mail-01",
+      "line": "dovecot: imap-login: Login: user=<staff0>, rip=172.16.0.41"
+    },
+    "LOG-2": {
+      "tool": "auth_events",
+      "ts": "2026-12-18T09:09:23Z",
+      "host": "mail-01",
+      "line": "dovecot: imap-login: Login: user=<staff1>, rip=172.16.0.42"
+    },
+    "LOG-3": {
+      "tool": "auth_events",
+      "ts": "2026-12-18T09:10:00Z",
+      "host": "mail-01",
+      "line": "dovecot: imap-login: Disconnected (auth failed, 1 attempts): user=<lena>, rip=172.16.0.7"
+    },
+    "LOG-4": {
+      "tool": "auth_events",
+      "ts": "2026-12-18T09:10:24Z",
+      "host": "mail-01",
+      "line": "dovecot: imap-login: Disconnected (auth failed, 1 attempts): user=<lena>, rip=172.16.0.7"
+    },
+    "LOG-5": {
+      "tool": "auth_events",
+      "ts": "2026-12-18T09:10:48Z",
+      "host": "mail-01",
+      "line": "dovecot: imap-login: Disconnected (auth failed, 1 attempts): user=<lena>, rip=172.16.0.7"
+    },
+    "LOG-6": {
+      "tool": "auth_events",
+      "ts": "2026-12-18T09:11:12Z",
+      "host": "mail-01",
+      "line": "dovecot: imap-login: Disconnected (auth failed, 1 attempts): user=<lena>, rip=172.16.0.7"
+    },
+    "LOG-7": {
+      "tool": "auth_events",
+      "ts": "2026-12-18T09:11:36Z",
+      "host": "mail-01",
+      "line": "dovecot: imap-login: Disconnected (auth failed, 1 attempts): user=<lena>, rip=172.16.0.7"
+    },
+    "LOG-8": {
+      "tool": "auth_events",
+      "ts": "2026-12-18T09:12:00Z",
+      "host": "mail-01",
+      "line": "dovecot: imap-login: Disconnected (auth failed, 1 attempts): user=<lena>, rip=172.16.0.7"
+    },
+    "LOG-9": {
+      "tool": "auth_lines_with_ip",
+      "ts": "2026-12-18T09:12:48Z",
+      "host": "mail-01",
+      "line": "dovecot: imap-login: Login: user=<lena>, rip=172.16.0.7"
+    }
+  },
+  "model": "foundation-sec",
+  "latency_s": 63.1,
+  "truth": [
+    "B1"
+  ]
+}

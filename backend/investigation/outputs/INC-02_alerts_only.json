@@ -1,0 +1,115 @@
+{
+  "incident_id": "INC-02",
+  "mode": "alerts_only",
+  "report": {
+    "summary": "Incident INC-02: Potential Malicious Activity on web-01",
+    "timeline": [
+      {
+        "time": "09:40",
+        "ref": "AL-010",
+        "event": "Suspicious inbound to mySQL port 3306 detected by suricata"
+      },
+      {
+        "time": "09:40",
+        "ref": "AL-011",
+        "event": "Another suspicious inbound to mySQL port 3306 detected by suricata"
+      },
+      {
+        "time": "09:40",
+        "ref": "AL-012",
+        "event": "Yet another suspicious inbound to mySQL port 3306 detected by suricata"
+      },
+      {
+        "time": "09:44",
+        "ref": "AL-013",
+        "event": "Web server 400 error code detected by wazuh"
+      },
+      {
+        "time": "09:44",
+        "ref": "AL-014",
+        "event": "Another web server 400 error code detected by wazuh"
+      },
+      {
+        "time": "09:45",
+        "ref": "AL-015",
+        "event": "Web server 400 error code detected by wazuh"
+      },
+      {
+        "time": "09:46",
+        "ref": "AL-016",
+        "event": "Web server 400 error code detected by wazuh"
+      },
+      {
+        "time": "09:47",
+        "ref": "AL-017",
+        "event": "Web server 400 error code detected by wazuh"
+      }
+    ],
+    "evidence_for_attack": [
+      {
+        "ref": "AL-018",
+        "statement": "ET WEB_SERVER WebShell Generic - cmd parameter detected by suricata at 09:52"
+      },
+      {
+        "ref": "AL-019",
+        "statement": "ET POLICY Outbound connection to non-standard port 4444 detected by suricata at 09:55"
+      },
+      {
+        "ref": "AL-021",
+        "statement": "Three failed attempts to run sudo detected by wazuh at 10:01"
+      },
+      {
+        "ref": "AL-022",
+        "statement": "User successfully changed UID to root detected by wazuh at 10:03"
+      }
+    ],
+    "evidence_for_normal_activity": [
+      {
+        "ref": "AL-013",
+        "statement": "Web server 400 error code detected by wazuh at 09:44"
+      },
+      {
+        "ref": "AL-014",
+        "statement": "Another web server 400 error code detected by wazuh at 09:44"
+      },
+      {
+        "ref": "AL-015",
+        "statement": "Web server 400 error code detected by wazuh at 09:45"
+      },
+      {
+        "ref": "AL-016",
+        "statement": "Web server 400 error code detected by wazuh at 09:46"
+      },
+      {
+        "ref": "AL-017",
+        "statement": "Web server 400 error code detected by wazuh at 09:47"
+      }
+    ],
+    "gaps": [
+      "The source of the suspicious inbound connections to mySQL port 3306 (AL-010, AL-011, AL-012) is not identified. No further logs or alerts provide additional context.",
+      "The nature of the outbound connection to non-standard port 4444 (AL-019) is not clear without further investigation.",
+      "The three failed sudo attempts (AL-021) and the subsequent successful UID change to root (AL-022) lack user identification, making it difficult to determine the actor."
+    ],
+    "verdict": "malicious",
+    "confidence": "low",
+    "attack_type": "Potential webshell activity and unauthorized root access",
+    "recommended_steps": [
+      "Investigate the source IP 203.0.113.66 for any additional malicious activity or patterns.",
+      "Review the logs for user 'root' on web-01 to understand the context of the UID change (AL-022).",
+      "Analyze the outbound connection to port 4444 (AL-019) to determine if it is related to malicious activity.",
+      "Conduct a thorough review of the web server logs to understand the nature of the 400 error codes (AL-013 to AL-017)."
+    ]
+  },
+  "verification": "unverified",
+  "problems": [
+    "verdict malicious does not follow your own evidence (4 items for attack, 5 for normal activity); change the verdict or explain with better evidence"
+  ],
+  "attempts": 3,
+  "steps": [],
+  "evidence": {},
+  "model": "foundation-sec",
+  "latency_s": 72.6,
+  "truth": [
+    "A1"
+  ]
+}

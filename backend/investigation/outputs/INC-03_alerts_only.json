@@ -1,0 +1,53 @@
+{
+  "incident_id": "INC-03",
+  "mode": "alerts_only",
+  "report": {
+    "summary": "Incident INC-03",
+    "timeline": [
+      {
+        "time": "10:28",
+        "ref": "AL-024",
+        "event": "Successful sudo to ROOT executed from 172.16.0.5 to 172.16.0.30"
+      },
+      {
+        "time": "10:30",
+        "ref": "AL-025",
+        "event": "Successful sudo to ROOT executed from 172.16.0.5 to 172.16.0.30"
+      }
+    ],
+    "evidence_for_attack": [
+      {
+        "ref": "AL-024",
+        "statement": "Successful sudo to ROOT executed, indicating potential unauthorized access."
+      },
+      {
+        "ref": "AL-025",
+        "statement": "Another successful sudo to ROOT executed, reinforcing the potential unauthorized access."
+      }
+    ],
+    "evidence_for_normal_activity": [],
+    "gaps": [
+      "No logs or alerts showing legitimate administrative activity from the same source IP (172.16.0.5) during the timeframe.",
+      "No user authentication logs to confirm the identity of the user performing the sudo commands."
+    ],
+    "verdict": "malicious",
+    "confidence": "medium",
+    "attack_type": "unauthorized root access attempt",
+    "recommended_steps": [
+      "Conduct a thorough investigation of the user account associated with the IP 172.16.0.5.",
+      "Review the system logs on intranet-01 for any other suspicious activities around the time of the alerts.",
+      "Check for any recent changes in the sudo configuration or permissions on intranet-01.",
+      "Monitor the network for any other devices communicating with 172.16.0.30, especially around the time of the alerts."
+    ]
+  },
+  "verification": "verified",
+  "problems": [],
+  "attempts": 2,
+  "steps": [],
+  "evidence": {},
+  "model": "foundation-sec",
+  "latency_s": 22.7,
+  "truth": [
+    "B2"
+  ]
+}

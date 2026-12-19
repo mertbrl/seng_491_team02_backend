@@ -1,0 +1,90 @@
+{
+  "incident_id": "INC-01",
+  "mode": "alerts_only",
+  "report": {
+    "summary": "Incident INC-01: Potential Brute Force Attack on Mail Server",
+    "timeline": [
+      {
+        "time": "09:10",
+        "ref": "AL-002",
+        "event": "Dovecot authentication failed from IP 172.16.0.7 to 172.16.0.20"
+      },
+      {
+        "time": "09:10",
+        "ref": "AL-003",
+        "event": "Dovecot authentication failed from IP 172.16.0.7 to 172.16.0.20"
+      },
+      {
+        "time": "09:10",
+        "ref": "AL-004",
+        "event": "Dovecot authentication failed from IP 172.16.0.7 to 172.16.0.20"
+      },
+      {
+        "time": "09:11",
+        "ref": "AL-005",
+        "event": "Dovecot authentication failed from IP 172.16.0.7 to 172.16.0.20"
+      },
+      {
+        "time": "09:11",
+        "ref": "AL-006",
+        "event": "Dovecot authentication failed from IP 172.16.0.7 to 172.16.0.20"
+      },
+      {
+        "time": "09:12",
+        "ref": "AL-007",
+        "event": "Dovecot authentication failed from IP 172.16.0.7 to 172.16.0.20"
+      }
+    ],
+    "evidence_for_attack": [
+      {
+        "ref": "AL-002",
+        "statement": "Multiple failed authentication attempts within a short period from a single source IP."
+      },
+      {
+        "ref": "AL-003",
+        "statement": "Continuation of failed authentication attempts."
+      },
+      {
+        "ref": "AL-004",
+        "statement": "Continuation of failed authentication attempts."
+      },
+      {
+        "ref": "AL-005",
+        "statement": "Continuation of failed authentication attempts."
+      },
+      {
+        "ref": "AL-006",
+        "statement": "Continuation of failed authentication attempts."
+      },
+      {
+        "ref": "AL-007",
+        "statement": "Final failed authentication attempt."
+      }
+    ],
+    "evidence_for_normal_activity": [],
+    "gaps": [
+      "No information on the user attempting the authentication or the purpose behind these attempts.",
+      "No logs indicating successful authentication or legitimate administrative activity from the same source IP.",
+      "No search conducted for similar patterns in the past."
+    ],
+    "verdict": "malicious",
+    "confidence": "medium",
+    "attack_type": "Brute Force Attack",
+    "recommended_steps": [
+      "Investigate the source IP 172.16.0.7 for any other suspicious activities.",
+      "Review the authentication logs for any successful logins from this IP to understand if there was a successful breach.",
+      "Implement additional monitoring and logging for the mail server to detect similar activities in the future.",
+      "Consider rate limiting or CAPTCHA challenges for failed authentication attempts to mitigate brute force attacks."
+    ]
+  },
+  "verification": "verified",
+  "problems": [],
+  "attempts": 2,
+  "steps": [],
+  "evidence": {},
+  "model": "foundation-sec",
+  "latency_s": 42.6,
+  "truth": [
+    "B1"
+  ]
+}
