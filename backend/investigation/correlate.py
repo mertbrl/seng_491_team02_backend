@@ -1,7 +1,8 @@
 """Alert grouping: a time-only baseline and an explainable rule-based method.
 
 Both build a graph (alert = node, link = edge) and return its connected components. This is what
-NetworkX's connected_components would do; plain Python keeps the prototype free of extra packages.
+NetworkX's connected_components would do. graph.py runs the same rules through NetworkX and compares them
+with a plain entity graph.
 """
 
 from datetime import datetime

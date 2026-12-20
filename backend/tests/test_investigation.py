@@ -84,3 +84,23 @@ def test_investigation_runs_searches_skips_repeats_and_retries_a_bad_report():
     assert (result["verification"], result["attempts"]) == ("verified", 2)
     assert "needs at least one item in evidence_for_normal_activity" in seen[-1]
     assert first in seen[0]
+
+
+def test_networkx_rule_graph_matches_rule_based_and_entity_graph_over_merges():
+    from investigation.graph import compare
+    rows = {r["method"]: r for r in compare(SCENARIO["alerts"], HOSTS)}
+    assert rows["rules in a NetworkX graph"]["false_merges"] == 0
+    assert rows["entity graph (IP + host links)"]["false_merges"] > 0
+
+
+def test_prototype_data_and_saved_outputs_fit_the_shared_contracts():
+    from pathlib import Path
+    from investigation.contracts import Investigation, alert_from_prototype, incident_from_prototype
+    for a in SCENARIO["alerts"]:
+        alert_from_prototype(a)
+    for i in _incidents():
+        incident_from_prototype(i)
+    outputs = sorted((Path(__file__).parents[1] / "investigation" / "outputs").glob("*.json"))
+    assert outputs
+    for f in outputs:
+        Investigation.model_validate(json.loads(f.read_text(encoding="utf-8")))

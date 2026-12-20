@@ -61,3 +61,14 @@ few to compare methods; the next step is a real AIT-LDSv2 scenario with many inc
 
 Real data, AlertBERT, Wazuh/OpenSearch as the log store, RAG over ATT&CK, prompt-injection tests,
 TR output, a second model to compare, repeated runs to measure variance.
+
+## NetworkX comparison and shared contracts
+
+- `graph.py` (`python -m investigation.graph`) groups the same synthetic alerts four ways. An entity graph
+  that links each alert to its IPs and host merges 39 wrong pairs (precision 0.678), because a busy server
+  connects everything. The rules, stored as a NetworkX graph, make no wrong merges. NetworkX finds connected
+  parts; the rules decide what is connected.
+- `contracts.py` holds Pydantic models (`Alert`, `Incident`, `ToolStep`, `Report`, `Investigation`) that
+  follow the common event schema in the team's proposal. Prototype alerts and the saved outputs validate
+  against them. AIT-ADS field names still have to be mapped once the data is opened.
+- Notes in Turkish: `docs/research/grup-onerileri-kontrol.md`.
