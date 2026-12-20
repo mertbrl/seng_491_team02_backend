@@ -1,0 +1,106 @@
+{
+  "incident_id": "RM-03",
+  "mode": "alerts_only",
+  "report": {
+    "summary": "Incident RM-03",
+    "timeline": [
+      {
+        "time": "05:35",
+        "ref": "AL-127",
+        "event": "First alert: Suricata detects ET POLICY GNU/Linux APT User-Agent Outbound from 172.19.130.68 to 91.189.88.142 for /ubuntu/dists/bionic/InRelease"
+      },
+      {
+        "time": "05:37",
+        "ref": "AL-153",
+        "event": "Last alert: Suricata detects ET POLICY GNU/Linux APT User-Agent Outbound from 172.19.130.68 to 91.189.88.142 for /ubuntu/pool/main/o/openssl/openssl_1.1.1-1ubuntu2.1%7e18.04.13_amd64.deb"
+      }
+    ],
+    "evidence_for_attack": [
+      {
+        "ref": "AL-127",
+        "statement": "Suricata detected a potential APT User-Agent Outbound activity, which is often associated with package management on a GNU/Linux system."
+      },
+      {
+        "ref": "AL-153",
+        "statement": "Suricata detected another potential APT User-Agent Outbound activity, indicating continued package management activity."
+      }
+    ],
+    "evidence_for_normal_activity": [],
+    "gaps": [
+      "No direct evidence of user activity or administrative tasks associated with the source IP 172.19.130.68.",
+      "No search conducted for previous or subsequent activities on the same host or to the same destinations.",
+      "No information on the user account or credentials used for the activity."
+    ],
+    "verdict": "malicious",
+    "confidence": "medium",
+    "attack_type": "APT-related package management activity",
+    "recommended_steps": [
+      "Conduct a thorough investigation of the host 172.19.130.68 for any signs of compromise or unauthorized changes.",
+      "Review system logs on 172.19.130.68 for any unusual or unauthorized user activity.",
+      "Check the integrity of the packages downloaded and verify if they match the expected versions.",
+      "Monitor network traffic to and from 172.19.130.68 for any further suspicious activities."
+    ]
+  },
+  "verification": "verified",
+  "problems": [],
+  "attempts": 1,
+  "steps": [],
+  "evidence": {},
+  "model": "foundation-sec",
+  "latency_s": 16.3,
+  "incident": {
+    "incident_id": "RM-03",
+    "alert_ids": [
+      "AL-127",
+      "AL-153"
+    ],
+    "hosts": [
+      "172.19.130.68"
+    ],
+    "ips": [
+      "172.19.130.68",
+      "91.189.88.142",
+      "91.189.91.39",
+      "91.189.95.85"
+    ],
+    "start": "2022-01-21T05:35:27Z",
+    "end": "2022-01-21T05:37:54Z",
+    "max_level": 3,
+    "correlation_reasons": [
+      "18 alerts in total, linked by: same source IP (17)",
+      "alerts per signature: 18 x Suricata: Alert - ET POLICY GNU/Linux APT User-Agent Outboun",
+      "the 2 alerts listed are the first and last of each signature"
+    ],
+    "truth": [
+      "-"
+    ]
+  },
+  "alerts": {
+    "AL-127": {
+      "alert_id": "AL-127",
+      "ts": "2022-01-21T05:35:27Z",
+      "host": "172.19.130.68",
+      "source": "suricata",
+      "rule_id": "86601",
+      "level": 3,
+      "description": "Suricata: Alert - ET POLICY GNU/Linux APT User-Agent Outbound likely related to package management",
+      "src_ip": "172.19.130.68",
+      "dest_ip": "91.189.88.142",
+      "log": "/ubuntu/dists/bionic/InRelease",
+      "truth": "-"
+    },
+    "AL-153": {
+      "alert_id": "AL-153",
+      "ts": "2022-01-21T05:37:54Z",
+      "host": "172.19.130.68",
+      "source": "suricata",
+      "rule_id": "86601",
+      "level": 3,
+      "description": "Suricata: Alert - ET POLICY GNU/Linux APT User-Agent Outbound likely related to package management",
+      "src_ip": "172.19.130.68",
+      "dest_ip": "91.189.88.142",
+      "log": "/ubuntu/pool/main/o/openssl/openssl_1.1.1-1ubuntu2.1%7e18.04.13_amd64.deb",
+      "truth": "-"
+    }
+  }
+}

@@ -141,6 +141,16 @@ def check(report: dict, incident: dict, alerts: dict, ledger: tools.Ledger) -> l
     return errors
 
 
+def _clock_times(report: dict) -> dict:
+    """The model sometimes copies the whole timestamp (2022-01-24T03:56:12Z) instead of HH:MM. The time is
+    still checked against the cited row; only the format is made the same."""
+    for item in report.get("timeline", []):
+        t = str(item.get("time", ""))
+        if re.match(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", t):
+            item["time"] = t[11:16]
+    return report
+
+
 def investigate(incident: dict, alerts: dict, db, investigate_logs: bool = True, llm=call_llm) -> dict:
     ledger, start = tools.Ledger(), time.time()
     menu = "; ".join(f"{k}: {v}" for k, v in tools.TOOLS.items())
@@ -162,7 +172,7 @@ def investigate(incident: dict, alerts: dict, db, investigate_logs: bool = True,
     for attempt in range(1, MAX_RETRIES + 2):
         raw = llm(REPORT_PROMPT, user, report_schema(incident["alert_ids"] + list(ledger.evidence)))
         try:
-            report = json.loads(raw)
+            report = _clock_times(json.loads(raw))
             errors = check(report, incident, alerts, ledger)
         except (json.JSONDecodeError, KeyError, TypeError) as exc:
             errors = [f"invalid JSON: {exc!r}"]

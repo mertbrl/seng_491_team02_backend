@@ -1,0 +1,141 @@
+{
+  "incident_id": "RM-02",
+  "mode": "alerts_only",
+  "report": {
+    "summary": "Incident RM-02: Potential Brute Force Attack on Dovecot Server",
+    "timeline": [
+      {
+        "time": "09:47",
+        "ref": "AL-20026",
+        "event": "First Dovecot Invalid User Login Attempt for user <alyssa.hayes> from source IP 172.19.130.4."
+      },
+      {
+        "time": "09:49",
+        "ref": "AL-20044",
+        "event": "First Dovecot brute force attack (multiple auth failures) for user <alyssa.hayes> from source IP 172.19.130.4."
+      },
+      {
+        "time": "10:17",
+        "ref": "AL-20185",
+        "event": "Last Dovecot brute force attack (multiple auth failures) for user <alyssa.hayes> from source IP 172.19.130.4."
+      },
+      {
+        "time": "10:17",
+        "ref": "AL-20186",
+        "event": "Last Dovecot Invalid User Login Attempt for user <alyssa.hayes> from source IP 172.19.130.4."
+      }
+    ],
+    "evidence_for_attack": [
+      {
+        "ref": "AL-20044",
+        "statement": "Multiple auth failures for user <alyssa.hayes> within 20 seconds, indicating a brute force attack."
+      },
+      {
+        "ref": "AL-20185",
+        "statement": "Multiple auth failures for user <alyssa.hayes> within 12 seconds, indicating a brute force attack."
+      }
+    ],
+    "evidence_for_normal_activity": [],
+    "gaps": [
+      "No information on the user <alyssa.hayes> or their legitimate access patterns.",
+      "No information on the source IP 172.19.130.4's history or legitimate use.",
+      "No information on other users or their login attempts on the Dovecot server."
+    ],
+    "verdict": "malicious",
+    "confidence": "medium",
+    "attack_type": "Brute Force Attack",
+    "recommended_steps": [
+      "Investigate the source IP 172.19.130.4 for any other suspicious activities.",
+      "Review the user <alyssa.hayes> account for any signs of compromise.",
+      "Implement additional monitoring and logging for Dovecot server to detect similar activities in the future.",
+      "Consider rate limiting or CAPTCHA challenges for Dovecot login attempts to mitigate brute force attacks."
+    ]
+  },
+  "verification": "verified",
+  "problems": [],
+  "attempts": 1,
+  "steps": [],
+  "evidence": {},
+  "model": "foundation-sec",
+  "latency_s": 23.1,
+  "incident": {
+    "incident_id": "RM-02",
+    "alert_ids": [
+      "AL-20026",
+      "AL-20044",
+      "AL-20185",
+      "AL-20186"
+    ],
+    "hosts": [
+      "172.19.130.4"
+    ],
+    "ips": [
+      "172.19.130.4"
+    ],
+    "start": "2022-01-24T09:47:41Z",
+    "end": "2022-01-24T10:17:52Z",
+    "max_level": 10,
+    "correlation_reasons": [
+      "19 alerts in total, linked by: same source IP (18), same host, both level >= 4 (18)",
+      "alerts per signature: 15 x Dovecot Invalid User Login Attempt.; 4 x Dovecot brute force attack (multiple auth failures).",
+      "the 4 alerts listed are the first and last of each signature"
+    ],
+    "truth": [
+      "-"
+    ]
+  },
+  "alerts": {
+    "AL-20026": {
+      "alert_id": "AL-20026",
+      "ts": "2022-01-24T09:47:41Z",
+      "host": "172.19.130.4",
+      "source": "wazuh",
+      "rule_id": "9705",
+      "level": 5,
+      "description": "Dovecot Invalid User Login Attempt.",
+      "src_ip": "172.19.130.4",
+      "dest_ip": "172.19.130.4",
+      "log": "Jan 24 09:47:41 mail dovecot: imap-login: Disconnected (auth failed, 3 attempts in 14 secs): user=<alyssa.hayes>, method=PLAIN, rip=172.19.130.4, lip=172.19.130",
+      "truth": "-"
+    },
+    "AL-20044": {
+      "alert_id": "AL-20044",
+      "ts": "2022-01-24T09:49:46Z",
+      "host": "172.19.130.4",
+      "source": "wazuh",
+      "rule_id": "9751",
+      "level": 10,
+      "description": "Dovecot brute force attack (multiple auth failures).",
+      "src_ip": "172.19.130.4",
+      "dest_ip": "172.19.130.4",
+      "log": "Jan 24 09:49:46 mail dovecot: imap-login: Disconnected (auth failed, 4 attempts in 20 secs): user=<alyssa.hayes>, method=PLAIN, rip=172.19.130.4, lip=172.19.130",
+      "truth": "-"
+    },
+    "AL-20185": {
+      "alert_id": "AL-20185",
+      "ts": "2022-01-24T10:17:52Z",
+      "host": "172.19.130.4",
+      "source": "wazuh",
+      "rule_id": "9751",
+      "level": 10,
+      "description": "Dovecot brute force attack (multiple auth failures).",
+      "src_ip": "172.19.130.4",
+      "dest_ip": "172.19.130.4",
+      "log": "Jan 24 10:17:52 mail dovecot: imap-login: Disconnected (auth failed, 4 attempts in 12 secs): user=<alyssa.hayes>, method=PLAIN, rip=172.19.130.4, lip=172.19.130",
+      "truth": "-"
+    },
+    "AL-20186": {
+      "alert_id": "AL-20186",
+      "ts": "2022-01-24T10:17:52Z",
+      "host": "172.19.130.4",
+      "source": "wazuh",
+      "rule_id": "9705",
+      "level": 5,
+      "description": "Dovecot Invalid User Login Attempt.",
+      "src_ip": "172.19.130.4",
+      "dest_ip": "172.19.130.4",
+      "log": "Jan 24 10:17:52 mail dovecot: imap-login: Disconnected (auth failed, 4 attempts in 12 secs): user=<alyssa.hayes>, method=PLAIN, rip=172.19.130.4, lip=172.19.130",
+      "truth": "-"
+    }
+  }
+}

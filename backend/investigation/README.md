@@ -72,3 +72,23 @@ TR output, a second model to compare, repeated runs to measure variance.
   follow the common event schema in the team's proposal. Prototype alerts and the saved outputs validate
   against them. AIT-ADS field names still have to be mapped once the data is opened.
 - Notes in Turkish: `docs/research/grup-onerileri-kontrol.md`.
+
+## Real data: AIT-ADS russellmitchell
+
+Download `ait_ads.zip` and `labels.csv` from https://zenodo.org/records/8263181, unzip
+`russellmitchell_wazuh.json`, then from `backend/`:
+
+    python -m investigation.evaluate_ads --data <folder>   # grouping, about 3 s
+    python -m investigation.real_run --data <folder>       # agent on 3 incidents, needs Ollama, about 7 min
+
+- `ait_ads.py` maps records onto `contracts.Alert` and drops copies: 18,978 of 41,488 records are copies
+  (Suricata via both eve.json and fast.log, Dovecot via both mail.log and mail.info, repeated lines).
+- `grouping.py` groups in one pass (same groups as comparing every pair) and finds routine signatures
+  without labels. Muting the four that fire in at least half of all hours cuts the groups to open from
+  1,114 to 72 with no background alerts merged into attack groups.
+- `real_run.py` runs the agent on the alerts' own log lines (AIT-LDSv2 is not used yet). On the largest
+  attack group the agent found the privilege escalation that grouping missed (`su www-data:jhall`,
+  `sudo cat /etc/shadow` from the WordPress uploads folder), and the model listed it as normal activity.
+  Evidence retrieval works; the 8B model's judgement does not.
+- `export_mock.py` writes the results for the frontend mock.
+- Notes in Turkish: `docs/research/ait-ads-ilk-sonuclar.md`.

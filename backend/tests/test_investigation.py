@@ -100,7 +100,7 @@ def test_prototype_data_and_saved_outputs_fit_the_shared_contracts():
         alert_from_prototype(a)
     for i in _incidents():
         incident_from_prototype(i)
-    outputs = sorted((Path(__file__).parents[1] / "investigation" / "outputs").glob("*.json"))
+    outputs = sorted((Path(__file__).parents[1] / "investigation" / "outputs").glob("INC-*.json"))
     assert outputs
     for f in outputs:
         Investigation.model_validate(json.loads(f.read_text(encoding="utf-8")))

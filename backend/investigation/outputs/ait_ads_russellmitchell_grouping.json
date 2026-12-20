@@ -1,0 +1,320 @@
+{
+  "scenario": "russellmitchell",
+  "loading": {
+    "read": 41488,
+    "suricata_fast_log_copies": 9186,
+    "mail_info_copies": 4844,
+    "other_duplicates": 4948,
+    "kept": 22510
+  },
+  "alerts_per_phase": {
+    "-": 14439,
+    "network_scans": 7,
+    "service_scans": 123,
+    "dirb": 4459,
+    "wpscan": 3170,
+    "webshell": 2,
+    "cracking": 8,
+    "privilege_escalation": 6,
+    "dnsteal": 296
+  },
+  "methods": [
+    {
+      "method": "time only, 60 s",
+      "muted_signatures": [],
+      "groups": 1002,
+      "groups_to_investigate": 800,
+      "groups_with_attack_alerts": 22,
+      "background_alerts_merged_into_them": 45,
+      "campaign": {
+        "precision": 0.9818,
+        "recall": 0.9232,
+        "f1": 0.9516
+      },
+      "phase": {
+        "precision": 0.4891,
+        "recall": 0.9974,
+        "f1": 0.6563
+      },
+      "links": {
+        "within 60 s": 21508
+      }
+    },
+    {
+      "method": "time only, 300 s",
+      "muted_signatures": [],
+      "groups": 185,
+      "groups_to_investigate": 143,
+      "groups_with_attack_alerts": 6,
+      "background_alerts_merged_into_them": 2701,
+      "campaign": {
+        "precision": 0.7904,
+        "recall": 0.9246,
+        "f1": 0.8523
+      },
+      "phase": {
+        "precision": 0.3941,
+        "recall": 1.0,
+        "f1": 0.5654
+      },
+      "links": {
+        "within 300 s": 22325
+      }
+    },
+    {
+      "method": "rules, 300 s window",
+      "muted_signatures": [],
+      "groups": 7019,
+      "groups_to_investigate": 1470,
+      "groups_with_attack_alerts": 175,
+      "background_alerts_merged_into_them": 14,
+      "campaign": {
+        "precision": 0.996,
+        "recall": 0.9187,
+        "f1": 0.9558
+      },
+      "phase": {
+        "precision": 0.4981,
+        "recall": 0.9966,
+        "f1": 0.6642
+      },
+      "links": {
+        "same source IP": 15475,
+        "same host, both level >= 4": 7746
+      }
+    },
+    {
+      "method": "rules, 900 s window",
+      "muted_signatures": [],
+      "groups": 6663,
+      "groups_to_investigate": 1114,
+      "groups_with_attack_alerts": 171,
+      "background_alerts_merged_into_them": 199,
+      "campaign": {
+        "precision": 0.9927,
+        "recall": 0.9188,
+        "f1": 0.9543
+      },
+      "phase": {
+        "precision": 0.4965,
+        "recall": 0.9967,
+        "f1": 0.6628
+      },
+      "links": {
+        "same source IP": 15831,
+        "same host, both level >= 4": 7747
+      }
+    },
+    {
+      "method": "rules, 900 s, level >= 6",
+      "muted_signatures": [],
+      "groups": 6678,
+      "groups_to_investigate": 1114,
+      "groups_with_attack_alerts": 171,
+      "background_alerts_merged_into_them": 197,
+      "campaign": {
+        "precision": 0.9927,
+        "recall": 0.9188,
+        "f1": 0.9543
+      },
+      "phase": {
+        "precision": 0.4965,
+        "recall": 0.9967,
+        "f1": 0.6628
+      },
+      "links": {
+        "same source IP": 15831,
+        "same host, both level >= 6": 560
+      }
+    },
+    {
+      "method": "rules, 900 s, routine muted",
+      "muted_signatures": [
+        "52507 / ClamAV database update",
+        "86601 / Suricata: Alert - SURICATA TLS invalid handshake message",
+        "86601 / Suricata: Alert - SURICATA TLS invalid record/traffic",
+        "9701 / Dovecot Authentication Success."
+      ],
+      "groups": 14422,
+      "groups_to_investigate": 72,
+      "groups_with_attack_alerts": 327,
+      "background_alerts_merged_into_them": 0,
+      "campaign": {
+        "precision": 1.0,
+        "recall": 0.9182,
+        "f1": 0.9574
+      },
+      "phase": {
+        "precision": 0.5003,
+        "recall": 0.9965,
+        "f1": 0.6662
+      },
+      "links": {
+        "same source IP": 8072,
+        "same host, both level >= 4": 7747
+      }
+    }
+  ],
+  "phases_with_rules_900s": [
+    {
+      "phase": "network_scans",
+      "alerts": 7,
+      "groups": 7,
+      "share_in_largest_group": 0.143,
+      "largest_group_size": 1,
+      "background_in_largest_group": 0,
+      "top_rules": [
+        [
+          "ClamAV database update",
+          7
+        ]
+      ]
+    },
+    {
+      "phase": "service_scans",
+      "alerts": 123,
+      "groups": 5,
+      "share_in_largest_group": 0.886,
+      "largest_group_size": 7736,
+      "background_in_largest_group": 0,
+      "top_rules": [
+        [
+          "Web server 400 error code.",
+          43
+        ],
+        [
+          "Suricata: Alert - ET SCAN Possible Nmap User-Agent",
+          27
+        ],
+        [
+          "Apache: Attempt to access forbidden file or direct",
+          24
+        ]
+      ]
+    },
+    {
+      "phase": "dirb",
+      "alerts": 4459,
+      "groups": 1,
+      "share_in_largest_group": 1.0,
+      "largest_group_size": 7736,
+      "background_in_largest_group": 0,
+      "top_rules": [
+        [
+          "Web server 400 error code.",
+          4123
+        ],
+        [
+          "Multiple web server 400 error codes from same sour",
+          321
+        ],
+        [
+          "Apache: Attempt to access forbidden file or direct",
+          7
+        ]
+      ]
+    },
+    {
+      "phase": "wpscan",
+      "alerts": 3170,
+      "groups": 2,
+      "share_in_largest_group": 0.999,
+      "largest_group_size": 7736,
+      "background_in_largest_group": 0,
+      "top_rules": [
+        [
+          "Web server 400 error code.",
+          2939
+        ],
+        [
+          "Multiple web server 400 error codes from same sour",
+          227
+        ],
+        [
+          "Apache: Attempt to access forbidden directory inde",
+          1
+        ]
+      ]
+    },
+    {
+      "phase": "webshell",
+      "alerts": 2,
+      "groups": 1,
+      "share_in_largest_group": 1.0,
+      "largest_group_size": 4,
+      "background_in_largest_group": 0,
+      "top_rules": [
+        [
+          "Suricata: Alert - SURICATA TLS invalid record/traf",
+          1
+        ],
+        [
+          "Suricata: Alert - SURICATA TLS invalid record type",
+          1
+        ]
+      ]
+    },
+    {
+      "phase": "cracking",
+      "alerts": 8,
+      "groups": 8,
+      "share_in_largest_group": 0.125,
+      "largest_group_size": 2,
+      "background_in_largest_group": 0,
+      "top_rules": [
+        [
+          "ClamAV database update",
+          7
+        ],
+        [
+          "Suricata: Alert - SURICATA HTTP unable to match re",
+          1
+        ]
+      ]
+    },
+    {
+      "phase": "privilege_escalation",
+      "alerts": 6,
+      "groups": 6,
+      "share_in_largest_group": 0.167,
+      "largest_group_size": 1,
+      "background_in_largest_group": 0,
+      "top_rules": [
+        [
+          "PAM: Login session opened.",
+          2
+        ],
+        [
+          "Successful sudo to ROOT executed.",
+          2
+        ],
+        [
+          "User successfully changed UID.",
+          1
+        ]
+      ]
+    },
+    {
+      "phase": "dnsteal",
+      "alerts": 296,
+      "groups": 146,
+      "share_in_largest_group": 0.169,
+      "largest_group_size": 148,
+      "background_in_largest_group": 98,
+      "top_rules": [
+        [
+          "Dovecot Authentication Success.",
+          125
+        ],
+        [
+          "Suricata: Alert - SURICATA TLS invalid record/traf",
+          82
+        ],
+        [
+          "Suricata: Alert - SURICATA TLS invalid handshake m",
+          82
+        ]
+      ]
+    }
+  ]
+}

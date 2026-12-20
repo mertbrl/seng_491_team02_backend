@@ -1,0 +1,415 @@
+{
+  "incident_id": "RM-01",
+  "mode": "alerts_only",
+  "report": {
+    "summary": "Incident RM-01: Potential Cyber Attack",
+    "timeline": [
+      {
+        "time": "03:56",
+        "ref": "AL-11156",
+        "event": "sshd: insecure connection attempt (scan) from 172.19.131.174 to 10.143.2.4"
+      },
+      {
+        "time": "03:56",
+        "ref": "AL-11160",
+        "event": "Web server 400 error code on 172.19.130.68 from 192.168.230.122"
+      },
+      {
+        "time": "03:56",
+        "ref": "AL-11161",
+        "event": "Apache: Attempt to access forbidden file or directory on 172.19.130.68 from 192.168.230.122"
+      },
+      {
+        "time": "03:57",
+        "ref": "AL-11184",
+        "event": "Multiple web server 400 error codes from 192.168.230.122 to 172.19.130.68"
+      },
+      {
+        "time": "03:57",
+        "ref": "AL-11186",
+        "event": "Suricata: Alert - SURICATA TLS invalid SSLv2 header from 192.168.230.122 to 172.19.130.4"
+      },
+      {
+        "time": "03:57",
+        "ref": "AL-11193",
+        "event": "Suricata: Alert - ET SCAN Possible Nmap User-Agent Observed from 192.168.230.122 to 172.19.130.68"
+      },
+      {
+        "time": "03:57",
+        "ref": "AL-11218",
+        "event": "sshd: insecure connection attempt (scan) from 192.168.230.122 to 192.168.231.56"
+      },
+      {
+        "time": "03:57",
+        "ref": "AL-11282",
+        "event": "Suspicious URL access from 172.19.131.174 to 10.143.2.4"
+      }
+    ],
+    "evidence_for_attack": [
+      {
+        "ref": "AL-11156",
+        "statement": "sshd: insecure connection attempt (scan) from 172.19.131.174 to 10.143.2.4"
+      },
+      {
+        "ref": "AL-11184",
+        "statement": "Multiple web server 400 error codes from same source IP"
+      },
+      {
+        "ref": "AL-11186",
+        "statement": "Suricata: Alert - SURICATA TLS invalid SSLv2 header"
+      },
+      {
+        "ref": "AL-11193",
+        "statement": "Suricata: Alert - ET SCAN Possible Nmap User-Agent Observed"
+      },
+      {
+        "ref": "AL-11218",
+        "statement": "sshd: insecure connection attempt (scan) from 192.168.230.122 to 192.168.231.56"
+      },
+      {
+        "ref": "AL-11282",
+        "statement": "Suspicious URL access from 172.19.131.174 to 10.143.2.4"
+      }
+    ],
+    "evidence_for_normal_activity": [
+      {
+        "ref": "AL-11160",
+        "statement": "Web server 400 error code on 172.19.130.68 from 192.168.230.122"
+      },
+      {
+        "ref": "AL-11161",
+        "statement": "Apache: Attempt to access forbidden file or directory on 172.19.130.68 from 192.168.230.122"
+      },
+      {
+        "ref": "AL-15749",
+        "statement": "Apache: Attempt to access forbidden directory index on 10.143.2.4 from 172.19.131.174"
+      },
+      {
+        "ref": "AL-15750",
+        "statement": "Web server 500 error code (Internal Error) on 10.143.2.4 from 172.19.131.174"
+      },
+      {
+        "ref": "AL-18904",
+        "statement": "Web server 400 error code on 10.143.2.4 from 172.19.131.174"
+      },
+      {
+        "ref": "AL-18905",
+        "statement": "Multiple web server 400 error codes from same source IP on 10.143.2.4 from 172.19.131.174"
+      }
+    ],
+    "gaps": [
+      "Unable to verify the legitimacy of the source IP 172.19.131.174 due to lack of historical data.",
+      "No further actions were taken on the hosts after the alerts were triggered.",
+      "No user accounts were identified in the logs that could be associated with the source IP."
+    ],
+    "verdict": "malicious",
+    "confidence": "medium",
+    "attack_type": "Potential reconnaissance and exploitation attempt",
+    "recommended_steps": [
+      "Investigate the source IP 172.19.131.174 for any known malicious activity.",
+      "Review and update firewall and IDS/IPS rules to block or alert on similar activities.",
+      "Conduct a thorough audit of the affected systems for any signs of compromise.",
+      "Implement additional monitoring and logging to improve detection capabilities for future incidents."
+    ]
+  },
+  "verification": "verified",
+  "problems": [],
+  "attempts": 1,
+  "steps": [],
+  "evidence": {},
+  "model": "foundation-sec",
+  "latency_s": 33.9,
+  "incident": {
+    "incident_id": "RM-01",
+    "alert_ids": [
+      "AL-11156",
+      "AL-11160",
+      "AL-11161",
+      "AL-11184",
+      "AL-11186",
+      "AL-11193",
+      "AL-11218",
+      "AL-11229",
+      "AL-11278",
+      "AL-11300",
+      "AL-11282",
+      "AL-13725",
+      "AL-14764",
+      "AL-14919",
+      "AL-15749",
+      "AL-15750",
+      "AL-18904",
+      "AL-18905"
+    ],
+    "hosts": [
+      "10.143.0.103",
+      "10.143.2.4",
+      "172.19.128.1",
+      "172.19.130.106",
+      "172.19.130.4",
+      "172.19.130.68",
+      "172.19.131.174",
+      "192.168.231.164",
+      "192.168.231.254",
+      "192.168.231.56"
+    ],
+    "ips": [
+      "10.143.2.4",
+      "172.19.130.106",
+      "172.19.130.4",
+      "172.19.130.68",
+      "172.19.131.174",
+      "192.168.230.122",
+      "192.168.230.4"
+    ],
+    "start": "2022-01-24T03:56:47Z",
+    "end": "2022-01-24T03:58:12Z",
+    "max_level": 10,
+    "correlation_reasons": [
+      "7734 alerts in total, linked by: same source IP (7732), same host, both level >= 4 (7696)",
+      "alerts per signature: 7105 x Web server 400 error code.; 550 x Multiple web server 400 error codes from same source ip.; 31 x Apache: Attempt to access forbidden file or directory.; 27 x Suricata: Alert - ET SCAN Possible Nmap User-Agent Observed; 9 x sshd: insecure connection attempt (scan).; 6 x Suspicious URL access.; 2 x Suricata: Alert - SURICATA TLS invalid SSLv2 header; 2 x Common web attack.",
+      "the 18 alerts listed are the first and last of each signature"
+    ],
+    "truth": [
+      "dirb",
+      "service_scans",
+      "wpscan"
+    ]
+  },
+  "alerts": {
+    "AL-11156": {
+      "alert_id": "AL-11156",
+      "ts": "2022-01-24T03:56:47Z",
+      "host": "10.143.2.4",
+      "source": "wazuh",
+      "rule_id": "5706",
+      "level": 6,
+      "description": "sshd: insecure connection attempt (scan).",
+      "src_ip": "172.19.131.174",
+      "dest_ip": null,
+      "log": "Jan 24 03:56:47 intranet-server sshd[27751]: Did not receive identification string from 172.19.131.174 port 40876",
+      "truth": "service_scans"
+    },
+    "AL-11160": {
+      "alert_id": "AL-11160",
+      "ts": "2022-01-24T03:56:53Z",
+      "host": "172.19.130.68",
+      "source": "wazuh",
+      "rule_id": "31101",
+      "level": 5,
+      "description": "Web server 400 error code.",
+      "src_ip": "192.168.230.122",
+      "dest_ip": null,
+      "log": "192.168.230.122 - - [24/Jan/2022:03:56:53 +0000] \"GET / HTTP/1.0\" 403 363 \"-\" \"-\"",
+      "truth": "service_scans"
+    },
+    "AL-11161": {
+      "alert_id": "AL-11161",
+      "ts": "2022-01-24T03:56:53Z",
+      "host": "172.19.130.68",
+      "source": "wazuh",
+      "rule_id": "30305",
+      "level": 5,
+      "description": "Apache: Attempt to access forbidden file or directory.",
+      "src_ip": "192.168.230.122",
+      "dest_ip": null,
+      "log": "[Mon Jan 24 03:56:53.606664 2022] [authz_core:error] [pid 19928] [client 192.168.230.122:34548] AH01630: client denied by server configuration: /var/www/html/",
+      "truth": "service_scans"
+    },
+    "AL-11184": {
+      "alert_id": "AL-11184",
+      "ts": "2022-01-24T03:57:01Z",
+      "host": "172.19.130.68",
+      "source": "wazuh",
+      "rule_id": "31151",
+      "level": 10,
+      "description": "Multiple web server 400 error codes from same source ip.",
+      "src_ip": "192.168.230.122",
+      "dest_ip": null,
+      "log": "192.168.230.122 - - [24/Jan/2022:03:57:01 +0000] \"GET /HNAP1 HTTP/1.1\" 403 3284 \"-\" \"Mozilla/5.0 (compatible; Nmap Scripting Engine; https://nmap.org/book/nse.h",
+      "truth": "service_scans"
+    },
+    "AL-11186": {
+      "alert_id": "AL-11186",
+      "ts": "2022-01-24T03:57:01Z",
+      "host": "172.19.130.4",
+      "source": "suricata",
+      "rule_id": "86601",
+      "level": 3,
+      "description": "Suricata: Alert - SURICATA TLS invalid SSLv2 header",
+      "src_ip": "192.168.230.122",
+      "dest_ip": "172.19.130.4",
+      "log": "",
+      "truth": "service_scans"
+    },
+    "AL-11193": {
+      "alert_id": "AL-11193",
+      "ts": "2022-01-24T03:57:01Z",
+      "host": "172.19.130.68",
+      "source": "suricata",
+      "rule_id": "86601",
+      "level": 3,
+      "description": "Suricata: Alert - ET SCAN Possible Nmap User-Agent Observed",
+      "src_ip": "192.168.230.122",
+      "dest_ip": "172.19.130.68",
+      "log": "/sdk",
+      "truth": "service_scans"
+    },
+    "AL-11218": {
+      "alert_id": "AL-11218",
+      "ts": "2022-01-24T03:57:04Z",
+      "host": "192.168.231.56",
+      "source": "wazuh",
+      "rule_id": "5706",
+      "level": 6,
+      "description": "sshd: insecure connection attempt (scan).",
+      "src_ip": "192.168.230.122",
+      "dest_ip": null,
+      "log": "Jan 24 03:57:04 davey-mail sshd[31684]: Did not receive identification string from 192.168.230.122 port 36028",
+      "truth": "service_scans"
+    },
+    "AL-11229": {
+      "alert_id": "AL-11229",
+      "ts": "2022-01-24T03:57:17Z",
+      "host": "172.19.130.4",
+      "source": "suricata",
+      "rule_id": "86601",
+      "level": 3,
+      "description": "Suricata: Alert - SURICATA TLS invalid SSLv2 header",
+      "src_ip": "172.19.131.174",
+      "dest_ip": "172.19.130.4",
+      "log": "",
+      "truth": "service_scans"
+    },
+    "AL-11278": {
+      "alert_id": "AL-11278",
+      "ts": "2022-01-24T03:57:18Z",
+      "host": "172.19.130.106",
+      "source": "suricata",
+      "rule_id": "86601",
+      "level": 3,
+      "description": "Suricata: Alert - ET SCAN Possible Nmap User-Agent Observed",
+      "src_ip": "172.19.131.174",
+      "dest_ip": "172.19.130.106",
+      "log": "/HNAP1",
+      "truth": "service_scans"
+    },
+    "AL-11300": {
+      "alert_id": "AL-11300",
+      "ts": "2022-01-24T03:57:26Z",
+      "host": "10.143.2.4",
+      "source": "wazuh",
+      "rule_id": "31104",
+      "level": 6,
+      "description": "Common web attack.",
+      "src_ip": "172.19.131.174",
+      "dest_ip": null,
+      "log": "172.19.131.174 - - [24/Jan/2022:03:57:26 +0000] \"GET /_mem_bin HTTP/1.1\" 404 363 \"-\" \"Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)\"",
+      "truth": "dirb"
+    },
+    "AL-11282": {
+      "alert_id": "AL-11282",
+      "ts": "2022-01-24T03:57:26Z",
+      "host": "10.143.2.4",
+      "source": "wazuh",
+      "rule_id": "31516",
+      "level": 6,
+      "description": "Suspicious URL access.",
+      "src_ip": "172.19.131.174",
+      "dest_ip": null,
+      "log": "172.19.131.174 - - [24/Jan/2022:03:57:26 +0000] \"GET /.htaccess HTTP/1.1\" 403 366 \"-\" \"Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)\"",
+      "truth": "dirb"
+    },
+    "AL-13725": {
+      "alert_id": "AL-13725",
+      "ts": "2022-01-24T03:57:33Z",
+      "host": "10.143.2.4",
+      "source": "wazuh",
+      "rule_id": "31104",
+      "level": 6,
+      "description": "Common web attack.",
+      "src_ip": "172.19.131.174",
+      "dest_ip": null,
+      "log": "172.19.131.174 - - [24/Jan/2022:03:57:33 +0000] \"GET /msadc HTTP/1.1\" 404 363 \"-\" \"Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)\"",
+      "truth": "dirb"
+    },
+    "AL-14764": {
+      "alert_id": "AL-14764",
+      "ts": "2022-01-24T03:57:36Z",
+      "host": "10.143.2.4",
+      "source": "wazuh",
+      "rule_id": "31516",
+      "level": 6,
+      "description": "Suspicious URL access.",
+      "src_ip": "172.19.131.174",
+      "dest_ip": null,
+      "log": "172.19.131.174 - - [24/Jan/2022:03:57:36 +0000] \"GET /server-status HTTP/1.1\" 403 366 \"-\" \"Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)\"",
+      "truth": "dirb"
+    },
+    "AL-14919": {
+      "alert_id": "AL-14919",
+      "ts": "2022-01-24T03:57:36Z",
+      "host": "10.143.2.4",
+      "source": "wazuh",
+      "rule_id": "30305",
+      "level": 5,
+      "description": "Apache: Attempt to access forbidden file or directory.",
+      "src_ip": "172.19.131.174",
+      "dest_ip": null,
+      "log": "[Mon Jan 24 03:57:36.476812 2022] [authz_core:error] [pid 23314] [client 172.19.131.174:36140] AH01630: client denied by server configuration: /var/www/intranet",
+      "truth": "dirb"
+    },
+    "AL-15749": {
+      "alert_id": "AL-15749",
+      "ts": "2022-01-24T03:57:54Z",
+      "host": "10.143.2.4",
+      "source": "wazuh",
+      "rule_id": "30306",
+      "level": 5,
+      "description": "Apache: Attempt to access forbidden directory index.",
+      "src_ip": "172.19.131.174",
+      "dest_ip": null,
+      "log": "[Mon Jan 24 03:57:54.058025 2022] [autoindex:error] [pid 23059] [client 172.19.131.174:36166] AH01276: Cannot serve directory /var/www/intranet.smith.russellmit",
+      "truth": "wpscan"
+    },
+    "AL-15750": {
+      "alert_id": "AL-15750",
+      "ts": "2022-01-24T03:57:56Z",
+      "host": "10.143.2.4",
+      "source": "wazuh",
+      "rule_id": "31122",
+      "level": 5,
+      "description": "Web server 500 error code (Internal Error).",
+      "src_ip": "172.19.131.174",
+      "dest_ip": null,
+      "log": "172.19.131.174 - - [24/Jan/2022:03:57:56 +0000] \"GET /wp-content/themes/go/ HTTP/1.1\" 500 191 \"https://intranet.smith.russellmitchell.com\" \"WPScan v3.8.20 (http",
+      "truth": "wpscan"
+    },
+    "AL-18904": {
+      "alert_id": "AL-18904",
+      "ts": "2022-01-24T03:58:12Z",
+      "host": "10.143.2.4",
+      "source": "wazuh",
+      "rule_id": "31101",
+      "level": 5,
+      "description": "Web server 400 error code.",
+      "src_ip": "172.19.131.174",
+      "dest_ip": null,
+      "log": "172.19.131.174 - - [24/Jan/2022:03:58:12 +0000] \"HEAD /?attachment_id=81 HTTP/1.1\" 404 335 \"https://intranet.smith.russellmitchell.com\" \"WPScan v3.8.20 (https:/",
+      "truth": "wpscan"
+    },
+    "AL-18905": {
+      "alert_id": "AL-18905",
+      "ts": "2022-01-24T03:58:12Z",
+      "host": "10.143.2.4",
+      "source": "wazuh",
+      "rule_id": "31151",
+      "level": 10,
+      "description": "Multiple web server 400 error codes from same source ip.",
+      "src_ip": "172.19.131.174",
+      "dest_ip": null,
+      "log": "172.19.131.174 - - [24/Jan/2022:03:58:12 +0000] \"HEAD /?attachment_id=93 HTTP/1.1\" 404 335 \"https://intranet.smith.russellmitchell.com\" \"WPScan v3.8.20 (https:/",
+      "truth": "wpscan"
+    }
+  }
+}

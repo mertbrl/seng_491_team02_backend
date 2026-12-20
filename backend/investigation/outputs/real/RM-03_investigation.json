@@ -1,0 +1,267 @@
+{
+  "incident_id": "RM-03",
+  "mode": "investigation",
+  "report": {
+    "summary": "Incident RM-03",
+    "timeline": [
+      {
+        "time": "05:35",
+        "ref": "AL-127",
+        "event": "Suricata alert for ET POLICY GNU/Linux APT User-Agent Outbound"
+      },
+      {
+        "time": "05:37",
+        "ref": "AL-153",
+        "event": "Suricata alert for ET POLICY GNU/Linux APT User-Agent Outbound"
+      }
+    ],
+    "evidence_for_attack": [
+      {
+        "ref": "AL-127",
+        "statement": "Suricata alert indicating potential APT activity with a User-Agent associated with package management on Ubuntu."
+      },
+      {
+        "ref": "AL-153",
+        "statement": "Suricata alert indicating potential APT activity with a User-Agent associated with package management on Ubuntu."
+      }
+    ],
+    "evidence_for_normal_activity": [
+      {
+        "ref": "LOG-1",
+        "statement": "TCP connection to 91.189.88.142 on port 80, which is a known Ubuntu repository server."
+      },
+      {
+        "ref": "LOG-2",
+        "statement": "TCP connection to 91.189.95.85 on port 80, which is a known server."
+      },
+      {
+        "ref": "LOG-3",
+        "statement": "TCP connection to 91.189.88.142 on port 80, which is a known Ubuntu repository server."
+      },
+      {
+        "ref": "LOG-4",
+        "statement": "TCP connection to 91.189.88.142 on port 80, which is a known Ubuntu repository server."
+      },
+      {
+        "ref": "LOG-5",
+        "statement": "TCP connection to 91.189.91.39 on port 80, which is a known server."
+      },
+      {
+        "ref": "LOG-6",
+        "statement": "TCP connection to 91.189.88.142 on port 80, which is a known Ubuntu repository server."
+      }
+    ],
+    "gaps": [
+      "No authentication events found for the host 172.19.130.68.",
+      "No web requests found for the IP 172.19.130.68.",
+      "Network flows search only showed 8 of 22 for the IP 172.19.130.68.",
+      "No log lines found with the term 'package management' for the host 172.19.130.68."
+    ],
+    "verdict": "uncertain",
+    "confidence": "low",
+    "attack_type": "APT activity possibly related to package management",
+    "recommended_steps": [
+      "Conduct a deeper analysis of the network flows to understand the full extent of the activity.",
+      "Search for additional logs on the host 172.19.130.68 that may indicate user activity or administrative tasks.",
+      "Review the configuration and usage of package management tools on the host to determine if the activity is legitimate.",
+      "Monitor the host for any further suspicious activity."
+    ]
+  },
+  "verification": "verified",
+  "problems": [],
+  "attempts": 2,
+  "steps": [
+    {
+      "tool": "auth_events",
+      "args": {
+        "host": "172.19.130.68"
+      },
+      "result": "empty",
+      "rows": 0,
+      "total": 0,
+      "refs": []
+    },
+    {
+      "tool": "web_requests_by_ip",
+      "args": {
+        "ip": "172.19.130.68"
+      },
+      "result": "empty",
+      "rows": 0,
+      "total": 0,
+      "refs": []
+    },
+    {
+      "tool": "network_flows_by_ip",
+      "args": {
+        "ip": "172.19.130.68"
+      },
+      "result": "found",
+      "rows": 8,
+      "total": 22,
+      "refs": [
+        "LOG-1",
+        "LOG-2",
+        "LOG-3",
+        "LOG-4",
+        "LOG-5",
+        "LOG-6",
+        "LOG-7",
+        "LOG-8"
+      ]
+    },
+    {
+      "tool": "auth_lines_with_ip",
+      "args": {
+        "host": "172.19.130.68",
+        "ip": "172.19.130.68"
+      },
+      "result": "empty",
+      "rows": 0,
+      "total": 0,
+      "refs": []
+    },
+    {
+      "tool": "search_text",
+      "args": {
+        "host": "172.19.130.68",
+        "word": "package management"
+      },
+      "result": "empty",
+      "rows": 0,
+      "total": 0,
+      "refs": []
+    }
+  ],
+  "evidence": {
+    "LOG-1": {
+      "tool": "network_flows_by_ip",
+      "ts": "2022-01-21T05:35:27Z",
+      "src_ip": "172.19.130.68",
+      "dest_ip": "91.189.88.142",
+      "dest_port": 80,
+      "proto": "TCP",
+      "bytes": 905
+    },
+    "LOG-2": {
+      "tool": "network_flows_by_ip",
+      "ts": "2022-01-21T05:35:27Z",
+      "src_ip": "172.19.130.68",
+      "dest_ip": "91.189.95.85",
+      "dest_port": 80,
+      "proto": "TCP",
+      "bytes": 957
+    },
+    "LOG-3": {
+      "tool": "network_flows_by_ip",
+      "ts": "2022-01-21T05:35:27Z",
+      "src_ip": "172.19.130.68",
+      "dest_ip": "91.189.88.142",
+      "dest_port": 80,
+      "proto": "TCP",
+      "bytes": 2615
+    },
+    "LOG-4": {
+      "tool": "network_flows_by_ip",
+      "ts": "2022-01-21T05:35:27Z",
+      "src_ip": "172.19.130.68",
+      "dest_ip": "91.189.88.142",
+      "dest_port": 80,
+      "proto": "TCP",
+      "bytes": 7431
+    },
+    "LOG-5": {
+      "tool": "network_flows_by_ip",
+      "ts": "2022-01-21T05:35:28Z",
+      "src_ip": "172.19.130.68",
+      "dest_ip": "91.189.91.39",
+      "dest_port": 80,
+      "proto": "TCP",
+      "bytes": 638
+    },
+    "LOG-6": {
+      "tool": "network_flows_by_ip",
+      "ts": "2022-01-21T05:35:28Z",
+      "src_ip": "172.19.130.68",
+      "dest_ip": "91.189.88.142",
+      "dest_port": 80,
+      "proto": "TCP",
+      "bytes": 21417
+    },
+    "LOG-7": {
+      "tool": "network_flows_by_ip",
+      "ts": "2022-01-21T05:35:28Z",
+      "src_ip": "172.19.130.68",
+      "dest_ip": "91.189.91.39",
+      "dest_port": 80,
+      "proto": "TCP",
+      "bytes": 6362
+    },
+    "LOG-8": {
+      "tool": "network_flows_by_ip",
+      "ts": "2022-01-21T05:37:54Z",
+      "src_ip": "172.19.130.68",
+      "dest_ip": "91.189.88.142",
+      "dest_port": 80,
+      "proto": "TCP",
+      "bytes": 579
+    }
+  },
+  "model": "foundation-sec",
+  "latency_s": 65.1,
+  "incident": {
+    "incident_id": "RM-03",
+    "alert_ids": [
+      "AL-127",
+      "AL-153"
+    ],
+    "hosts": [
+      "172.19.130.68"
+    ],
+    "ips": [
+      "172.19.130.68",
+      "91.189.88.142",
+      "91.189.91.39",
+      "91.189.95.85"
+    ],
+    "start": "2022-01-21T05:35:27Z",
+    "end": "2022-01-21T05:37:54Z",
+    "max_level": 3,
+    "correlation_reasons": [
+      "18 alerts in total, linked by: same source IP (17)",
+      "alerts per signature: 18 x Suricata: Alert - ET POLICY GNU/Linux APT User-Agent Outboun",
+      "the 2 alerts listed are the first and last of each signature"
+    ],
+    "truth": [
+      "-"
+    ]
+  },
+  "alerts": {
+    "AL-127": {
+      "alert_id": "AL-127",
+      "ts": "2022-01-21T05:35:27Z",
+      "host": "172.19.130.68",
+      "source": "suricata",
+      "rule_id": "86601",
+      "level": 3,
+      "description": "Suricata: Alert - ET POLICY GNU/Linux APT User-Agent Outbound likely related to package management",
+      "src_ip": "172.19.130.68",
+      "dest_ip": "91.189.88.142",
+      "log": "/ubuntu/dists/bionic/InRelease",
+      "truth": "-"
+    },
+    "AL-153": {
+      "alert_id": "AL-153",
+      "ts": "2022-01-21T05:37:54Z",
+      "host": "172.19.130.68",
+      "source": "suricata",
+      "rule_id": "86601",
+      "level": 3,
+      "description": "Suricata: Alert - ET POLICY GNU/Linux APT User-Agent Outbound likely related to package management",
+      "src_ip": "172.19.130.68",
+      "dest_ip": "91.189.88.142",
+      "log": "/ubuntu/pool/main/o/openssl/openssl_1.1.1-1ubuntu2.1%7e18.04.13_amd64.deb",
+      "truth": "-"
+    }
+  }
+}
