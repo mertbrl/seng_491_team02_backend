@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+Verdict = Literal[
+    "likely_true_positive", "likely_false_positive", "needs_analyst"
+]
+Severity = Literal["critical", "high", "medium", "low"]
+CaseStatus = Literal["active", "acknowledged", "completed", "false_positive"]
+AnalystDecision = Literal["true_positive", "false_positive", "pending"]
+
+
+class CanonicalAlert(BaseModel):
+    alertId: str
+    sourceIndex: str
+    timestamp: str
+    source: Literal["Wazuh", "Suricata"]
+    alertTypeKey: str
+    title: str
+    severity: Severity
+    severityScore: float
+    host: str
+    agentId: str
+    sourceIp: str
+    destIp: str | None = None
+    destPort: int | None = None
+    user: str | None = None
+    category: str = "other"
+    action: str | None = None
+    outcome: str | None = None
+    mitreTechniques: list[str] = Field(default_factory=list)
+    description: str = ""
+    original: str = ""
+
+
+class EvidenceItem(BaseModel):
+    id: str
+    sourceIndex: str
+    docId: str
+    timestamp: str
+    source: Literal["Wazuh", "Suricata"]
+    summary: str
+    verified: bool
+
+
+class AgentTraceStep(BaseModel):
+    agent: Literal[
+        "Investigation Coordinator",
+        "Log Investigation Agent",
+        "Evidence Verification Agent",
+    ]
+    role: str
+    tool: str
+    finding: str
+    durationMs: int
+    status: Literal["completed", "warning"] = "completed"
+
+
+class Incident(BaseModel):
+    id: str
+    title: str
+    summary: str
+    severity: Severity
+    verdict: Verdict
+    confidence: float
+    rawAlertCount: int
+    sources: list[str]
+    host: str
+    sourceIp: str
+    targetUser: str | None = None
+    mitreTechniques: list[str] = Field(default_factory=list)
+    firstSeen: str
+    lastSeen: str
+    groupingMethod: str
+    caseStatus: CaseStatus
+    anchorFindingId: str
+    anchorFindingIndex: str
+    analystDecision: AnalystDecision = "pending"
+    analystNote: str | None = None
+    updatedAt: str
+    agentTrace: list[AgentTraceStep] = Field(default_factory=list)
+    evidence: list[EvidenceItem] = Field(default_factory=list)
+
+
+class IncidentsSummary(BaseModel):
+    totalRawAlerts: int
+    totalIncidents: int
+    noiseReductionPct: float
+    verifiedEvidenceCount: int
+    totalEvidenceCount: int
+    truePositiveCount: int
+    falsePositiveCount: int
+    pendingCount: int
+
+
+class FeedbackRequest(BaseModel):
+    decision: AnalystDecision
+    note: str | None = None

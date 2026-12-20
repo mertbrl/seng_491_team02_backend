@@ -1,0 +1,17 @@
+nodes:
+  indexer:
+    - name: wazuh.indexer
+      dns: "wazuh.indexer"
+
+  manager:
+    - name: wazuh.manager
+      ip: "127.0.0.1"
+      dns:
+        - "wazuh.manager"
+        - "localhost"
+
+  dashboard:
+    - name: wazuh.dashboard
+      dns:
+        - "wazuh.dashboard"
+        - "localhost"

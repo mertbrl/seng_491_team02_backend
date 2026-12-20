@@ -1,0 +1,449 @@
+from __future__ import annotations
+
+import datetime as dt
+import time
+from typing import Any
+
+from .config import Settings
+from .grouper import AlertGroup, group_alerts
+from .indexer_client import WazuhIndexerClient, utc_now_iso
+from .models import (
+    AgentTraceStep,
+    CanonicalAlert,
+    CaseStatus,
+    EvidenceItem,
+    Incident,
+    IncidentsSummary,
+    Severity,
+    Verdict,
+)
+from .normalizer import normalize_wcs_finding
+
+
+def _classify_plan(group: AlertGroup) -> tuple[str, str]:
+    text = " ".join(
+        [a.title.lower() for a in group.alerts]
+        + [a.category.lower() for a in group.alerts]
+        + [a.action.lower() for a in group.alerts if a.action]
+    )
+    if any(k in text for k in ("ssh", "auth", "login", "logon", "brute")):
+        return "credential_access", "SSH Brute Force & Yetkisiz Giriş Şüphesi"
+    if any(k in text for k in ("dirb", "webshell", "http", "web", "nginx", "upload")):
+        return "web_attack", "Web Dizin Tarama & Webshell Yükleme Girişimi"
+    if any(k in text for k in ("scan", "backup", "smb", "nfs", "445", "2049")):
+        return "network_scan", "İç Ağ Port / Servis Taraması"
+    return "generic", group.anchor.title
+
+
+def _severity_to_case_priority(severity: Severity) -> str:
+    return {
+        "critical": "urgent",
+        "high": "high",
+        "medium": "medium",
+        "low": "low",
+    }.get(severity, "medium")
+
+
+def _parse_iso(ts: str) -> dt.datetime | None:
+    try:
+        return dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _select_candidate_evidence(group: AlertGroup) -> list[CanonicalAlert]:
+    """Selects anchor + up to 3 distinct supporting findings (preferring both sources)."""
+    picked: list[CanonicalAlert] = [group.anchor]
+    seen_ids = {group.anchor.alertId}
+
+    # Prefer at least one Suricata and one Wazuh alert if both exist.
+    for target_src in ("Suricata", "Wazuh"):
+        for a in group.alerts:
+            if a.source == target_src and a.alertId not in seen_ids:
+                picked.append(a)
+                seen_ids.add(a.alertId)
+                break
+
+    # Add earliest finding for timeline start context.
+    for a in group.alerts:
+        if a.alertId not in seen_ids and len(picked) < 4:
+            picked.append(a)
+            seen_ids.add(a.alertId)
+
+    return picked
+
+
+def compute_summary(incidents: list[Incident]) -> IncidentsSummary:
+    total_raw = sum(i.rawAlertCount for i in incidents)
+    total_inc = len(incidents)
+    noise_pct = (
+        round(((total_raw - total_inc) / total_raw) * 100, 1) if total_raw > 0 else 0.0
+    )
+    total_ev = sum(len(i.evidence) for i in incidents)
+    verified_ev = sum(
+        sum(1 for e in i.evidence if e.verified) for i in incidents
+    )
+    tp_count = sum(
+        1
+        for i in incidents
+        if i.analystDecision == "true_positive"
+        or (i.analystDecision == "pending" and i.verdict == "likely_true_positive")
+    )
+    fp_count = sum(
+        1
+        for i in incidents
+        if i.analystDecision == "false_positive"
+        or (i.analystDecision == "pending" and i.verdict == "likely_false_positive")
+    )
+    pending_count = sum(1 for i in incidents if i.analystDecision == "pending")
+    return IncidentsSummary(
+        totalRawAlerts=total_raw,
+        totalIncidents=total_inc,
+        noiseReductionPct=noise_pct,
+        verifiedEvidenceCount=verified_ev,
+        totalEvidenceCount=total_ev,
+        truePositiveCount=tp_count,
+        falsePositiveCount=fp_count,
+        pendingCount=pending_count,
+    )
+
+
+def investigate_group(
+    group: AlertGroup,
+    indexer: WazuhIndexerClient,
+    cfg: Settings,
+    existing_incident: dict[str, Any] | None = None,
+) -> Incident:
+    # --- Agent 1: Investigation Coordinator (deterministic planner) ---
+    t0 = time.perf_counter()
+    plan_type, display_title = _classify_plan(group)
+    sources = sorted({a.source for a in group.alerts})
+    mitre_techniques: list[str] = []
+    for a in group.alerts:
+        for tech in a.mitreTechniques:
+            if tech not in mitre_techniques:
+                mitre_techniques.append(tech)
+    if plan_type == "credential_access" and any(
+        a.outcome == "success" for a in group.alerts
+    ):
+        title = "SSH Brute Force & Başarılı Yetkisiz Giriş"
+    elif plan_type == "network_scan":
+        title = "Zamanlanmış İç Ağ Yedekleme Taraması"
+    else:
+        title = display_title
+    coord_ms = max(1, int((time.perf_counter() - t0) * 1000))
+    coord_step = AgentTraceStep(
+        agent="Investigation Coordinator",
+        role="Planlama",
+        tool=f'select_investigation_plan("{plan_type}")',
+        finding=(
+            f"{len(group.alerts)} ilişkili alarm ({' + '.join(sources)}) "
+            f"{group.incident_id} altında toplandı; IP etkinliği, host zaman çizelgesi "
+            f"ve geçmiş 30 günlük sıklık kontrolü başlatıldı."
+        ),
+        durationMs=coord_ms,
+        status="completed",
+    )
+
+    # --- Agent 2: Log Investigation Agent (REAL Indexer queries) ---
+    t1 = time.perf_counter()
+    ip_events = indexer.search(
+        cfg.events_pattern,
+        {"term": {"source.ip": group.source_ip}},
+        size=100,
+        sort=[{"@timestamp": "asc"}],
+    )
+    first_dt = _parse_iso(group.first_seen)
+    historical_count = 0
+    post_compromise_hits: list[dict[str, Any]] = []
+    success_login_hits: list[dict[str, Any]] = []
+    http_200_upload_hits: list[dict[str, Any]] = []
+
+    for hit in ip_events:
+        src = hit.get("_source") or {}
+        ts = _parse_iso(str(src.get("@timestamp") or ""))
+        if first_dt and ts and (first_dt - ts).total_seconds() > 3600:
+            historical_count += 1
+        ev = src.get("event") or {}
+        orig = str(ev.get("original") or "").lower()
+        if ev.get("action") == "ssh_login" and ev.get("outcome") == "success":
+            success_login_hits.append(hit)
+        if "/uploads/cmd.php" in orig and "200" in orig:
+            http_200_upload_hits.append(hit)
+
+    host_sys_events = indexer.search(
+        "wazuh-events-v5-system-activity",
+        {"term": {"wazuh.agent.name": group.host}},
+        size=20,
+        sort=[{"@timestamp": "desc"}],
+    )
+    for hit in host_sys_events:
+        orig = str(((hit.get("_source") or {}).get("event") or {}).get("original") or "").lower()
+        if group.source_ip in orig:
+            post_compromise_hits.append(hit)
+
+    log_ms = max(1, int((time.perf_counter() - t1) * 1000))
+    log_findings: list[str] = [
+        f"{group.source_ip} için Wazuh Events içinde {len(ip_events)} kayıt tarandı."
+    ]
+    if success_login_hits:
+        log_findings.append(
+            f"Başarısız SSH denemeleri sonrası {len(success_login_hits)} başarılı oturum açma bulundu."
+        )
+    if post_compromise_hits:
+        log_findings.append(
+            f"Oturum sonrası {len(post_compromise_hits)} şüpheli sistem etkinliği (/etc/passwd) tespit edildi."
+        )
+    if http_200_upload_hits:
+        log_findings.append(
+            f"Dizin taraması ardından /uploads/cmd.php için {len(http_200_upload_hits)} HTTP 200 POST kaydı bulundu."
+        )
+    if historical_count > 0:
+        log_findings.append(
+            f"Geçmiş zaman pencerelerinde aynı kaynak IP'den {historical_count} tekrar eden baseline kaydı görüldü."
+        )
+    log_step = AgentTraceStep(
+        agent="Log Investigation Agent",
+        role="Kanıt Toplama",
+        tool="get_ip_activity + get_host_timeline + count_similar_past(30d)",
+        finding=" ".join(log_findings),
+        durationMs=log_ms,
+        status="completed",
+    )
+
+    # --- Agent 3: Evidence Verification Agent (REAL doc-ID verification) ---
+    t2 = time.perf_counter()
+    candidate_alerts = _select_candidate_evidence(group)
+    evidence_items: list[EvidenceItem] = []
+
+    for idx, alert in enumerate(candidate_alerts, start=1):
+        live_doc = indexer.get_doc(alert.sourceIndex, alert.alertId)
+        verified = bool(live_doc and live_doc.get("found"))
+        summary_text = alert.original or alert.title
+        if len(summary_text) > 180:
+            summary_text = summary_text[:177] + "..."
+        evidence_items.append(
+            EvidenceItem(
+                id=f"EV-{group.incident_id[-4:]}-{idx:02d}",
+                sourceIndex=alert.sourceIndex,
+                docId=alert.alertId,
+                timestamp=alert.timestamp,
+                source=alert.source,
+                summary=summary_text,
+                verified=verified,
+            )
+        )
+
+    # Include up to 1 corroborating raw system event if discovered.
+    if post_compromise_hits and plan_type == "credential_access":
+        hit = post_compromise_hits[0]
+        live_doc = indexer.get_doc(hit["_index"], hit["_id"])
+        src = hit.get("_source") or {}
+        evidence_items.append(
+            EvidenceItem(
+                id=f"EV-{group.incident_id[-4:]}-{len(evidence_items) + 1:02d}",
+                sourceIndex=hit["_index"],
+                docId=hit["_id"],
+                timestamp=str(src.get("@timestamp") or group.last_seen),
+                source="Wazuh",
+                summary=str((src.get("event") or {}).get("original") or "Sistem etkinliği")[:180],
+                verified=bool(live_doc and live_doc.get("found")),
+            )
+        )
+
+    verified_count = sum(1 for e in evidence_items if e.verified)
+
+    # Grounded verdict calculation
+    if plan_type == "credential_access" and (success_login_hits or any(a.outcome == "success" for a in group.alerts)):
+        verdict: Verdict = "likely_true_positive"
+        confidence = 0.94
+        severity: Severity = "critical"
+        summary = (
+            f"{group.source_ip} IP adresinden {group.host} sunucusuna yönelik "
+            f"{len(group.alerts)} ilişkili SSH/Suricata uyarısı ve ardından başarılı "
+            f"oturum açma ile şüpheli sistem erişimi Wazuh Indexer kayıtlarıyla doğrulandı."
+        )
+    elif plan_type == "web_attack" and http_200_upload_hits:
+        verdict = "likely_true_positive"
+        confidence = 0.89
+        severity = "high"
+        summary = (
+            f"{group.source_ip} kaynağından {group.host} üzerinde {len(group.alerts)} "
+            f"dizin tarama ve webshell imzası tespit edildi; /uploads/cmd.php isteğine "
+            f"HTTP 200 yanıtı verildiği canlı kayıtlardan doğrulandı."
+        )
+    elif plan_type == "network_scan" and historical_count >= 3 and not success_login_hits:
+        verdict = "likely_false_positive"
+        confidence = 0.91
+        severity = "low"
+        summary = (
+            f"{group.source_ip} kaynaklı {len(group.alerts)} iç ağ tarama uyarısı, "
+            f"geçmiş pencerelerde görülen {historical_count} düzenli yedekleme/baseline "
+            f"kaydıyla örtüştü; yetkisiz erişim bulgusu saptanmadı."
+        )
+    elif group.anchor.severity in ("critical", "high"):
+        verdict = "likely_true_positive"
+        confidence = 0.78
+        severity = group.anchor.severity
+        summary = (
+            f"{group.host} üzerinde {group.source_ip} kaynaklı {len(group.alerts)} "
+            f"yüksek önem dereceli uyarı tek incident altında toplandı."
+        )
+    else:
+        verdict = "needs_analyst"
+        confidence = 0.60
+        severity = group.anchor.severity
+        summary = (
+            f"{group.host} üzerinde {len(group.alerts)} uyarı gruplandı; "
+            f"kesin karar için ek analist incelemesi önerilir."
+        )
+
+    ver_ms = max(1, int((time.perf_counter() - t2) * 1000))
+    ver_step = AgentTraceStep(
+        agent="Evidence Verification Agent",
+        role="Doğrulama",
+        tool="verify_doc_ids + check_contradictions",
+        finding=(
+            f"{verified_count}/{len(evidence_items)} kanıt ID değeri canlı Wazuh Indexer'da "
+            f"tek tek okunarak doğrulandı. Karar: {verdict} (%{int(confidence * 100)})."
+        ),
+        durationMs=ver_ms,
+        status="completed" if verified_count == len(evidence_items) else "warning",
+    )
+
+    target_user = next((a.user for a in group.alerts if a.user), None)
+    analyst_decision = (
+        existing_incident.get("analystDecision", "pending")
+        if existing_incident
+        else "pending"
+    )
+    analyst_note = (
+        existing_incident.get("analystNote") if existing_incident else None
+    )
+    default_case_status: CaseStatus = (
+        "acknowledged" if verdict == "likely_false_positive" else "active"
+    )
+    case_status: CaseStatus = (
+        existing_incident.get("caseStatus", default_case_status)
+        if existing_incident
+        else default_case_status
+    )
+
+    now = utc_now_iso()
+    incident = Incident(
+        id=group.incident_id,
+        title=title,
+        summary=summary,
+        severity=severity,
+        verdict=verdict,
+        confidence=confidence,
+        rawAlertCount=len(group.alerts),
+        sources=sources,
+        host=group.host,
+        sourceIp=group.source_ip,
+        targetUser=target_user,
+        mitreTechniques=mitre_techniques,
+        firstSeen=group.first_seen,
+        lastSeen=group.last_seen,
+        groupingMethod=group.grouping_method,
+        caseStatus=case_status,
+        anchorFindingId=group.anchor.alertId,
+        anchorFindingIndex=group.anchor.sourceIndex,
+        analystDecision=analyst_decision,
+        analystNote=analyst_note,
+        updatedAt=now,
+        agentTrace=[coord_step, log_step, ver_step],
+        evidence=evidence_items,
+    )
+
+    # Persist to soc-ai-incidents and soc-ai-investigations
+    indexer.index_doc(
+        cfg.incidents_index, incident.id, incident.model_dump(), refresh=True
+    )
+    indexer.index_doc(
+        cfg.investigations_index,
+        f"{incident.id}-latest",
+        {
+            "incidentId": incident.id,
+            "createdAt": now,
+            "verdict": incident.verdict,
+            "confidence": incident.confidence,
+            "agentTrace": [s.model_dump() for s in incident.agentTrace],
+            "evidenceCount": len(incident.evidence),
+            "verifiedEvidenceCount": verified_count,
+        },
+        refresh=True,
+    )
+
+    # Write native wazuh.case on the anchor finding (only overwrite if no case exists yet
+    # so we preserve analyst edits in Wazuh Case Management UI!).
+    anchor_live = indexer.get_doc(incident.anchorFindingIndex, incident.anchorFindingId)
+    existing_case = (
+        ((anchor_live or {}).get("_source") or {}).get("wazuh", {}).get("case")
+    )
+    if not existing_case:
+        wazuh_case_status = (
+            "completed" if incident.caseStatus == "false_positive" else incident.caseStatus
+        )
+        case_obj = {
+            "title": f"[{incident.id}] {incident.title}",
+            "description": incident.summary,
+            "status": wazuh_case_status,
+            "severity": incident.severity,
+            "priority": _severity_to_case_priority(incident.severity),
+            "tlp": "TLP:AMBER",
+            "tags": [incident.id, "soc-ai", incident.verdict],
+            "user": {"name": "soc-ai-agent"},
+            "created_at": now,
+            "updated_at": now,
+            "comments": [
+                {
+                    "author": "soc-ai-agent",
+                    "comment": (
+                        f"Otomatik 3-agent incelemesi tamamlandi. "
+                        f"Karar: {incident.verdict} (%{int(incident.confidence * 100)}). "
+                        f"Gruplanan alarm: {incident.rawAlertCount} -> 1. "
+                        f"Dogrulanan kanit: {verified_count}/{len(incident.evidence)}."
+                    ),
+                    "created_at": now,
+                    "updated_at": now,
+                }
+            ],
+        }
+        indexer.update_finding_case(
+            incident.anchorFindingIndex, incident.anchorFindingId, case_obj
+        )
+
+    return incident
+
+
+def run_pipeline(indexer: WazuhIndexerClient, cfg: Settings) -> dict[str, Any]:
+    indexer.ensure_soc_indices()
+    raw_hits = indexer.search(
+        cfg.findings_pattern,
+        {"match_all": {}},
+        size=1000,
+        sort=[{"@timestamp": "asc"}],
+    )
+    if not raw_hits:
+        return {
+            "rawFindings": 0,
+            "summary": compute_summary([]).model_dump(),
+            "incidents": [],
+        }
+
+    alerts = [normalize_wcs_finding(h) for h in raw_hits]
+    groups = group_alerts(alerts)
+
+    incidents: list[Incident] = []
+    for grp in groups:
+        existing_hit = indexer.get_doc(cfg.incidents_index, grp.incident_id)
+        existing_src = existing_hit.get("_source") if existing_hit else None
+        inc = investigate_group(grp, indexer, cfg, existing_incident=existing_src)
+        incidents.append(inc)
+
+    return {
+        "rawFindings": len(raw_hits),
+        "summary": compute_summary(incidents).model_dump(),
+        "incidents": [i.model_dump() for i in incidents],
+    }

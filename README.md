@@ -1,5 +1,40 @@
 # Group 02 Backend
 
+## Hızlı Kurulum: Wazuh 5.0 + SOC-AI Backend + Dashboard Eklentisi (SRS 2.0)
+
+Ekip arkadaşlarının tek komutla kendi bilgisayarında **Wazuh 5.0.0**, canlı **FastAPI (`soc-ai-backend`)** ve **`socInvestigations`** Dashboard eklentisini çalıştırması için:
+
+**Gereksinim:** Docker Desktop (çalışır durumda, ≥ 8 GB RAM ayrılmış) ve Git.
+
+1. İki repoyu aynı klasöre **yan yana** klonlayın:
+   ```powershell
+   git clone https://github.com/mertbrl/seng_491_team02_backend.git
+   git clone https://github.com/mertbrl/seng_491_team02_frontend.git
+   ```
+2. Tek komutla kurulumu başlatın:
+   - **Windows (PowerShell):**
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File seng_491_team02_backend\deploy\wazuh-5.0\setup-wazuh-local.ps1
+     ```
+   - **macOS / Linux:**
+     ```bash
+     bash seng_491_team02_backend/deploy/wazuh-5.0/setup-wazuh-local.sh
+     ```
+   *(Sertifikalar ve şifreler git repolarının dışındaki `../wazuh-docker` klasöründe üretilir — repolara asla gizli bilgi eklenmez. Kurulum bitince ekrana `https://localhost`, `admin` ve yerel şifre yazdırılır.)*
+3. Tarayıcıda **`https://localhost`** adresini açın (self-signed uyarısını kabul edin):
+   - **SOC Investigations** (sağ üst ikon & sol menü *Security operations*): `Canlı FastAPI Backend`, 3 incident (`76 → 3`), 3-agent izlemesi ve `13/13` doğrulanmış kanıt.
+   - **Threat intelligence → Threat Hunting:** 76 canlı WCS finding (`nginx`, `sshd`, `suricata`).
+   - **Security operations → Case Management:** Otomatik açılmış 3 gerçek Wazuh Case.
+   - **Swagger UI:** `http://localhost:8000/docs`
+
+### Mimari Doküman ve Yeni Modüller
+- [ARCHITECTURE_DECISIONS_v2.md](ARCHITECTURE_DECISIONS_v2.md) — Kanıta dayalı Wazuh 5.0, Case Management, AI Assistant farkı, AlertBERT ve Agentic Investigation kararları.
+- [`soc-ai-backend/`](soc-ai-backend/) — Wazuh 5.0 Indexer istemcisi, WCS normalizer, gruplama katmanı (AlertBERT uyarlama noktası), 3-agent inceleme hattı, demo seeder ve FastAPI.
+
+---
+
+## Legacy Skeleton (SRS v1.2)
+
 FastAPI service for the Group 02 explainable alert-triage system. It provides authenticated alert, incident, explanation, analyst-feedback, report, user-management, configuration and background-job APIs. Target PostgreSQL 15+ schema, roles, and Docker Compose orchestration live under `db/init/` and `docker-compose.yml`, while the running API skeleton currently stores state in SQLite (`backend/skeleton.db`). Scoring, training, evaluation and LLM explanation are documented stubs.
 
 ## Run with Docker Compose (PostgreSQL 15+ + Backend)
