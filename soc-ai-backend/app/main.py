@@ -7,6 +7,7 @@ from fastapi import FastAPI, HTTPException
 
 from .chat_service import answer_incident_chat
 from .config import settings
+from .grouper import get_alertbert_grouper
 from .indexer_client import WazuhIndexerClient, utc_now_iso
 from .investigator import compute_summary, run_pipeline
 from .models import ChatRequest, FeedbackRequest, Incident
@@ -64,6 +65,15 @@ def health() -> dict[str, Any]:
         findings_count = indexer.count(settings.findings_pattern)
         events_count = indexer.count(settings.events_pattern)
         incidents_count = indexer.count(settings.incidents_index)
+        ab = get_alertbert_grouper(settings.alertbert_model_dir)
+        eval_summary = None
+        if ab.eval_report:
+            stress = ab.eval_report.get("benchmark_b_simultaneous_high_noise", {})
+            eval_summary = {
+                "vocabSize": ab.eval_report.get("vocab_size"),
+                "stressTestAlertBert": stress.get("alertbert"),
+                "stressTestTimeDelta": stress.get("time_delta_baseline"),
+            }
         return {
             "status": "ok",
             "indexerStatus": ch.get("status"),
@@ -72,9 +82,21 @@ def health() -> dict[str, Any]:
             "eventsCount": events_count,
             "incidentsCount": incidents_count,
             "ollamaConfigured": bool(settings.ollama_base_url),
+            "grouperMode": settings.grouper_mode if ab.loaded else "baseline",
+            "alertbertLoaded": ab.loaded,
+            "alertbertVocabSize": len(ab.vocab) if ab.vocab else 0,
+            "alertbertEvalSummary": eval_summary,
         }
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Indexer error: {exc}") from exc
+
+
+@app.get("/api/model/alertbert")
+def get_alertbert_report() -> dict[str, Any]:
+    ab = get_alertbert_grouper(settings.alertbert_model_dir)
+    if not ab.loaded or not ab.eval_report:
+        raise HTTPException(status_code=404, detail="AlertBERT model/report not found")
+    return ab.eval_report
 
 
 @app.get("/api/incidents")
@@ -188,8 +210,8 @@ def submit_feedback(incident_id: str, payload: FeedbackRequest) -> dict[str, Any
 
 
 @app.post("/api/pipeline/run")
-def trigger_pipeline() -> dict[str, Any]:
-    return run_pipeline(indexer, settings)
+def trigger_pipeline(mode: str | None = None) -> dict[str, Any]:
+    return run_pipeline(indexer, settings, grouper_mode=mode)
 
 
 @app.post("/api/demo/seed")

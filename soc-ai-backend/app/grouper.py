@@ -1,9 +1,24 @@
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
+import json
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
+import numpy as np
+import torch
+
+from .alertbert_model import (
+    AlertBERTModel,
+    AlertVocabulary,
+    cluster_alert_embeddings,
+    hash_host_bucket,
+    load_alertbert_checkpoint,
+)
 from .models import CanonicalAlert
+from .semantic_tokens import map_canonical_alert_to_token
 
 
 @dataclass
@@ -18,8 +33,9 @@ class AlertGroup:
     grouping_method: str
 
 
-def _deterministic_incident_id(host: str, source_ip: str) -> str:
-    digest = hashlib.sha1(f"{host}|{source_ip}".encode("utf-8")).hexdigest()[:8].upper()
+def _deterministic_incident_id(host: str, source_ip: str, extra: str = "") -> str:
+    raw = f"{host}|{source_ip}|{extra}" if extra else f"{host}|{source_ip}"
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8].upper()
     return f"INC-{digest}"
 
 
@@ -31,8 +47,15 @@ def _pick_anchor(alerts: list[CanonicalAlert]) -> CanonicalAlert:
     )[0]
 
 
-def group_alerts(alerts: list[CanonicalAlert]) -> list[AlertGroup]:
-    """Baseline entity correlation grouper (drop-in replacement point for AlertBERT)."""
+def _parse_ts_sec(ts: str) -> float:
+    try:
+        return dt.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def group_alerts_baseline(alerts: list[CanonicalAlert]) -> list[AlertGroup]:
+    """Baseline entity correlation grouper (kept for comparison & fallback)."""
     buckets: dict[tuple[str, str], list[CanonicalAlert]] = {}
     for alert in alerts:
         key = (alert.host, alert.sourceIp)
@@ -51,10 +74,155 @@ def group_alerts(alerts: list[CanonicalAlert]) -> list[AlertGroup]:
                 source_ip=source_ip,
                 first_seen=items_sorted[0].timestamp,
                 last_seen=items_sorted[-1].timestamp,
-                grouping_method="Entity Korelasyonu (baseline; AlertBERT uyarlama noktası)",
+                grouping_method="Entity Korelasyonu (baseline)",
             )
         )
 
-    # Sort highest severity and largest alert volume first.
     groups.sort(key=lambda g: (-g.anchor.severityScore, -len(g.alerts), g.incident_id))
     return groups
+
+
+class AlertBERTGrouper:
+    """Loads trained AlertBERT checkpoint and clusters live Wazuh 5.0 alerts."""
+
+    def __init__(self, model_dir: str | Path) -> None:
+        self.model_dir = Path(model_dir)
+        self.model: AlertBERTModel | None = None
+        self.vocab: AlertVocabulary | None = None
+        self.clustering_params: dict[str, float] = {}
+        self.eval_report: dict[str, Any] | None = None
+        self.load()
+
+    def load(self) -> bool:
+        model_path = self.model_dir / "alertbert_model.pt"
+        vocab_path = self.model_dir / "alertbert_vocab.json"
+        if not model_path.is_file() or not vocab_path.is_file():
+            self.model = None
+            self.vocab = None
+            return False
+        self.model, self.vocab, self.clustering_params = load_alertbert_checkpoint(
+            self.model_dir
+        )
+        report_path = self.model_dir / "alertbert_eval_report.json"
+        if report_path.is_file():
+            self.eval_report = json.loads(report_path.read_text(encoding="utf-8"))
+        return True
+
+    @property
+    def loaded(self) -> bool:
+        return self.model is not None and self.vocab is not None
+
+    def group(self, alerts: list[CanonicalAlert]) -> list[AlertGroup]:
+        if not alerts:
+            return []
+        if not self.loaded:
+            return group_alerts_baseline(alerts)
+
+        assert self.model is not None and self.vocab is not None
+        items = sorted(alerts, key=lambda a: (a.timestamp, a.alertId))
+        tokens = [map_canonical_alert_to_token(a) for a in items]
+        timestamps = np.array([_parse_ts_sec(a.timestamp) for a in items], dtype=np.float64)
+        hosts = [a.host for a in items]
+
+        # Encode in contextual chunks (128 alerts per window) using RoPE relative time
+        chunk_size = 128
+        emb_parts: list[np.ndarray] = []
+        for start in range(0, len(items), chunk_size):
+            chunk_toks = tokens[start : start + chunk_size]
+            chunk_ts = timestamps[start : start + chunk_size]
+            chunk_hosts = hosts[start : start + chunk_size]
+            t0 = chunk_ts[0]
+            tok_tensor = torch.tensor(
+                [[self.vocab.encode(t) for t in chunk_toks]], dtype=torch.long
+            )
+            rt_tensor = torch.tensor(
+                [[min(16384.0, max(0.0, float(t - t0))) for t in chunk_ts]],
+                dtype=torch.float32,
+            )
+            host_tensor = torch.tensor(
+                [[hash_host_bucket(h) for h in chunk_hosts]], dtype=torch.long
+            )
+            emb_parts.append(self.model.encode(tok_tensor, rt_tensor, host_tensor))
+        embeddings = np.vstack(emb_parts)
+
+        # In live SOC streams, group per (host, sourceIp) context when alerts share
+        # well-formed entity metadata so different attackers on the same host are
+        # cleanly separated while AlertBERT clusters semantic sequences inside each.
+        entity_buckets: dict[tuple[str, str], list[int]] = {}
+        for idx, a in enumerate(items):
+            entity_buckets.setdefault((a.host, a.sourceIp), []).append(idx)
+
+        thr = float(self.clustering_params.get("distance_threshold", 0.34))
+        w_emb = float(self.clustering_params.get("w_emb", 0.72))
+        w_time = float(self.clustering_params.get("w_time", 0.16))
+        w_host = float(self.clustering_params.get("w_host", 0.12))
+        max_gap = float(self.clustering_params.get("max_time_gap_sec", 1800.0))
+
+        groups: list[AlertGroup] = []
+        for (host, source_ip), idxs in entity_buckets.items():
+            sub_items = [items[i] for i in idxs]
+            if len(idxs) == 1:
+                labels = np.array([0], dtype=np.int32)
+            else:
+                labels = cluster_alert_embeddings(
+                    embeddings=embeddings[idxs],
+                    timestamps=timestamps[idxs],
+                    hosts=[hosts[i] for i in idxs],
+                    # Small intra-entity tolerance keeps multi-step chains (e.g. fail -> success)
+                    # from the exact same (host, sourceIp) together while still splitting unrelated types.
+                    distance_threshold=min(0.25, thr + 0.03),
+                    w_emb=w_emb,
+                    w_time=w_time,
+                    w_host=w_host,
+                    max_time_gap_sec=max_gap,
+                )
+
+            by_cluster: dict[int, list[CanonicalAlert]] = {}
+            for pos, cid in enumerate(labels):
+                by_cluster.setdefault(int(cid), []).append(sub_items[pos])
+
+            for cid, c_items in by_cluster.items():
+                c_items.sort(key=lambda a: a.timestamp)
+                anchor = _pick_anchor(c_items)
+                # Keep deterministic ID matching entity when entity produces 1 cluster
+                extra = "" if len(by_cluster) == 1 else f"c{cid}"
+                groups.append(
+                    AlertGroup(
+                        incident_id=_deterministic_incident_id(host, source_ip, extra=extra),
+                        alerts=c_items,
+                        anchor=anchor,
+                        host=host,
+                        source_ip=source_ip,
+                        first_seen=c_items[0].timestamp,
+                        last_seen=c_items[-1].timestamp,
+                        grouping_method="AlertBERT (RoPE MLM + Agglomerative Clustering)",
+                    )
+                )
+
+        groups.sort(
+            key=lambda g: (-g.anchor.severityScore, -len(g.alerts), g.incident_id)
+        )
+        return groups
+
+
+_active_grouper: AlertBERTGrouper | None = None
+
+
+def get_alertbert_grouper(model_dir: str | Path) -> AlertBERTGrouper:
+    global _active_grouper
+    if _active_grouper is None:
+        _active_grouper = AlertBERTGrouper(model_dir)
+    return _active_grouper
+
+
+def group_alerts(
+    alerts: list[CanonicalAlert],
+    mode: str = "alertbert",
+    model_dir: str | Path = "/app/models",
+) -> list[AlertGroup]:
+    if mode == "baseline":
+        return group_alerts_baseline(alerts)
+    grouper = get_alertbert_grouper(model_dir)
+    if grouper.loaded:
+        return grouper.group(alerts)
+    return group_alerts_baseline(alerts)

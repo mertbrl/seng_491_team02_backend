@@ -1,0 +1,312 @@
+{
+  "model": "AlertBERT (RoPE Time Encoding + MLM + Agglomerative Clustering)",
+  "train_scenarios": [
+    "fox",
+    "harrison",
+    "russellmitchell",
+    "santos",
+    "shaw",
+    "wardbeck"
+  ],
+  "test_scenarios_unseen": [
+    "wheeler",
+    "wilson"
+  ],
+  "cam_lds_used": false,
+  "cam_lds_reason": "Reserved for LLM log interpretation & MITRE ATT&CK evaluation (no benign baseline for grouping).",
+  "vocab_size": 21,
+  "d_model": 32,
+  "n_heads": 2,
+  "num_layers": 2,
+  "epochs": 12,
+  "epoch_losses": [
+    1.5399,
+    0.9974,
+    0.9672,
+    0.9084,
+    0.9071,
+    0.8941,
+    0.8584,
+    0.8696,
+    0.8418,
+    0.8481,
+    0.8705,
+    0.846
+  ],
+  "clustering_params": {
+    "distance_threshold": 0.15,
+    "w_emb": 0.72,
+    "w_time": 0.16,
+    "w_host": 0.12,
+    "max_time_gap_sec": 1800.0
+  },
+  "training_seconds": 115.6,
+  "benchmark_a_unseen_wheeler": {
+    "time_delta_baseline": {
+      "n_alerts": 259,
+      "n_clusters": 103,
+      "alert_reduction_pct": 60.23,
+      "roc_auc": 0.8367,
+      "pairwise_precision": 0.9573,
+      "pairwise_recall": 0.2939,
+      "pairwise_f1": 0.4497,
+      "purity": 0.9846,
+      "homogeneity": 0.9731,
+      "completeness": 0.5058,
+      "v_measure": 0.6656,
+      "cross_attack_contamination": 0.1538,
+      "cluster_size_min": 1,
+      "cluster_size_median": 1.0,
+      "cluster_size_max": 32,
+      "singleton_pct": 89.3
+    },
+    "alertbert": {
+      "n_alerts": 259,
+      "n_clusters": 24,
+      "alert_reduction_pct": 90.73,
+      "roc_auc": 0.8858,
+      "pairwise_precision": 0.6919,
+      "pairwise_recall": 0.4145,
+      "pairwise_f1": 0.5184,
+      "purity": 0.8417,
+      "homogeneity": 0.8515,
+      "completeness": 0.6411,
+      "v_measure": 0.7315,
+      "cross_attack_contamination": 0.4286,
+      "cluster_size_min": 1,
+      "cluster_size_median": 3.5,
+      "cluster_size_max": 60,
+      "singleton_pct": 29.2
+    },
+    "sample_clusters": [
+      {
+        "cluster_id": 11,
+        "size": 60,
+        "dominant_true_phase": "wheeler:service_scans",
+        "purity_pct": 50.0,
+        "phase_breakdown": {
+          "wheeler:service_scans": 30,
+          "wheeler:dirb": 30
+        },
+        "top_tokens": {
+          "wazuh:web_404_scan": 24,
+          "wazuh:web_access": 12,
+          "suricata:policy_noise": 4,
+          "suricata:tls_traffic": 4
+        },
+        "example_desc": "sshd: insecure connection attempt (scan)."
+      },
+      {
+        "cluster_id": 17,
+        "size": 35,
+        "dominant_true_phase": "wheeler:dnsteal",
+        "purity_pct": 85.7,
+        "phase_breakdown": {
+          "wheeler:dnsteal": 30,
+          "benign": 5
+        },
+        "top_tokens": {
+          "wazuh:mail_activity": 28,
+          "suricata:tls_traffic": 5,
+          "suricata:dns_activity": 2
+        },
+        "example_desc": "Dovecot Authentication Success."
+      },
+      {
+        "cluster_id": 8,
+        "size": 32,
+        "dominant_true_phase": "wheeler:wpscan",
+        "purity_pct": 93.8,
+        "phase_breakdown": {
+          "wheeler:wpscan": 30,
+          "wheeler:webshell": 2
+        },
+        "top_tokens": {
+          "wazuh:web_dir_scan": 29,
+          "suricata:tls_traffic": 2,
+          "wazuh:web_access": 1
+        },
+        "example_desc": "Web server 400 error code."
+      }
+    ]
+  },
+  "benchmark_a_unseen_wilson": {
+    "time_delta_baseline": {
+      "n_alerts": 263,
+      "n_clusters": 104,
+      "alert_reduction_pct": 60.46,
+      "roc_auc": 0.8458,
+      "pairwise_precision": 0.8882,
+      "pairwise_recall": 0.2734,
+      "pairwise_f1": 0.4181,
+      "purity": 0.9582,
+      "homogeneity": 0.9519,
+      "completeness": 0.5162,
+      "v_measure": 0.6694,
+      "cross_attack_contamination": 0.1429,
+      "cluster_size_min": 1,
+      "cluster_size_median": 1.0,
+      "cluster_size_max": 35,
+      "singleton_pct": 88.5
+    },
+    "alertbert": {
+      "n_alerts": 263,
+      "n_clusters": 16,
+      "alert_reduction_pct": 93.92,
+      "roc_auc": 0.8571,
+      "pairwise_precision": 0.6577,
+      "pairwise_recall": 0.4779,
+      "pairwise_f1": 0.5536,
+      "purity": 0.8251,
+      "homogeneity": 0.8201,
+      "completeness": 0.7127,
+      "v_measure": 0.7626,
+      "cross_attack_contamination": 0.5714,
+      "cluster_size_min": 1,
+      "cluster_size_median": 8.0,
+      "cluster_size_max": 65,
+      "singleton_pct": 18.8
+    },
+    "sample_clusters": [
+      {
+        "cluster_id": 3,
+        "size": 65,
+        "dominant_true_phase": "wilson:dirb",
+        "purity_pct": 46.2,
+        "phase_breakdown": {
+          "wilson:dirb": 30,
+          "wilson:wpscan": 30,
+          "wilson:webshell": 5
+        },
+        "top_tokens": {
+          "wazuh:web_dir_scan": 23,
+          "wazuh:web_404_scan": 21,
+          "suricata:tls_traffic": 13,
+          "wazuh:web_upload_exec": 3
+        },
+        "example_desc": "Web server 400 error code."
+      },
+      {
+        "cluster_id": 6,
+        "size": 39,
+        "dominant_true_phase": "wilson:cracking",
+        "purity_pct": 76.9,
+        "phase_breakdown": {
+          "wilson:cracking": 30,
+          "wilson:reverse_shell": 4,
+          "wilson:privilege_escalation": 5
+        },
+        "top_tokens": {
+          "wazuh:mail_activity": 26,
+          "suricata:tls_traffic": 8,
+          "wazuh:web_access": 5
+        },
+        "example_desc": "ClamAV database update"
+      },
+      {
+        "cluster_id": 4,
+        "size": 30,
+        "dominant_true_phase": "wilson:dnsteal",
+        "purity_pct": 100.0,
+        "phase_breakdown": {
+          "wilson:dnsteal": 30
+        },
+        "top_tokens": {
+          "wazuh:mail_activity": 21,
+          "suricata:tls_traffic": 9
+        },
+        "example_desc": "Dovecot Authentication Success."
+      }
+    ]
+  },
+  "benchmark_b_simultaneous_high_noise": {
+    "time_delta_baseline": {
+      "n_alerts": 260,
+      "n_clusters": 1,
+      "alert_reduction_pct": 99.62,
+      "roc_auc": 0.5307,
+      "pairwise_precision": 0.2827,
+      "pairwise_recall": 1.0,
+      "pairwise_f1": 0.4408,
+      "purity": 0.4615,
+      "homogeneity": 0.0,
+      "completeness": 1.0,
+      "v_measure": 0.0,
+      "cross_attack_contamination": 1.0,
+      "cluster_size_min": 260,
+      "cluster_size_median": 260.0,
+      "cluster_size_max": 260,
+      "singleton_pct": 0.0
+    },
+    "alertbert": {
+      "n_alerts": 260,
+      "n_clusters": 3,
+      "alert_reduction_pct": 98.85,
+      "roc_auc": 0.9262,
+      "pairwise_precision": 0.7953,
+      "pairwise_recall": 1.0,
+      "pairwise_f1": 0.886,
+      "purity": 0.7308,
+      "homogeneity": 0.7402,
+      "completeness": 1.0,
+      "v_measure": 0.8507,
+      "cross_attack_contamination": 1.0,
+      "cluster_size_min": 70,
+      "cluster_size_median": 70.0,
+      "cluster_size_max": 120,
+      "singleton_pct": 0.0
+    },
+    "sample_clusters": [
+      {
+        "cluster_id": 2,
+        "size": 120,
+        "dominant_true_phase": "benign",
+        "purity_pct": 100.0,
+        "phase_breakdown": {
+          "benign": 120
+        },
+        "top_tokens": {
+          "wazuh:mail_activity": 69,
+          "suricata:tls_traffic": 33,
+          "suricata:dns_activity": 8,
+          "wazuh:web_access": 6
+        },
+        "example_desc": "Dovecot Authentication Success."
+      },
+      {
+        "cluster_id": 0,
+        "size": 70,
+        "dominant_true_phase": "wheeler:dnsteal",
+        "purity_pct": 50.0,
+        "phase_breakdown": {
+          "wheeler:dnsteal": 35,
+          "wheeler:dirb": 35
+        },
+        "top_tokens": {
+          "wazuh:mail_activity": 26,
+          "wazuh:web_404_scan": 22,
+          "suricata:dns_activity": 9,
+          "wazuh:web_upload_exec": 5
+        },
+        "example_desc": "Dovecot Authentication Success."
+      },
+      {
+        "cluster_id": 1,
+        "size": 70,
+        "dominant_true_phase": "wilson:dnsteal",
+        "purity_pct": 50.0,
+        "phase_breakdown": {
+          "wilson:dnsteal": 35,
+          "wilson:dirb": 35
+        },
+        "top_tokens": {
+          "wazuh:mail_activity": 26,
+          "wazuh:web_404_scan": 20,
+          "suricata:tls_traffic": 10,
+          "wazuh:web_access": 6
+        },
+        "example_desc": "Dovecot Authentication Success."
+      }
+    ]
+  }
+}

@@ -417,7 +417,11 @@ def investigate_group(
     return incident
 
 
-def run_pipeline(indexer: WazuhIndexerClient, cfg: Settings) -> dict[str, Any]:
+def run_pipeline(
+    indexer: WazuhIndexerClient,
+    cfg: Settings,
+    grouper_mode: str | None = None,
+) -> dict[str, Any]:
     indexer.ensure_soc_indices()
     raw_hits = indexer.search(
         cfg.findings_pattern,
@@ -433,17 +437,30 @@ def run_pipeline(indexer: WazuhIndexerClient, cfg: Settings) -> dict[str, Any]:
         }
 
     alerts = [normalize_wcs_finding(h) for h in raw_hits]
-    groups = group_alerts(alerts)
+    active_mode = (grouper_mode or cfg.grouper_mode).lower()
+    groups = group_alerts(alerts, mode=active_mode, model_dir=cfg.alertbert_model_dir)
 
     incidents: list[Incident] = []
+    current_ids: set[str] = set()
     for grp in groups:
+        current_ids.add(grp.incident_id)
         existing_hit = indexer.get_doc(cfg.incidents_index, grp.incident_id)
         existing_src = existing_hit.get("_source") if existing_hit else None
         inc = investigate_group(grp, indexer, cfg, existing_incident=existing_src)
         incidents.append(inc)
 
+    # Remove stale incident docs left over from prior grouper modes/thresholds.
+    old_hits = indexer.search(cfg.incidents_index, {"match_all": {}}, size=200)
+    for h in old_hits:
+        oid = str(h.get("_id") or "")
+        if oid and oid not in current_ids:
+            indexer.client.delete(
+                f"/{cfg.incidents_index}/_doc/{oid}", params={"refresh": "true"}
+            )
+
     return {
         "rawFindings": len(raw_hits),
+        "grouperMode": active_mode,
         "summary": compute_summary(incidents).model_dump(),
         "incidents": [i.model_dump() for i in incidents],
     }

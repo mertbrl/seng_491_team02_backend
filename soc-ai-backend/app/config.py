@@ -53,6 +53,12 @@ class Settings:
         self.grouping_window_minutes: int = int(
             os.getenv("SOC_AI_GROUPING_WINDOW_MINUTES", "60")
         )
+        self.grouper_mode: str = (
+            os.getenv("SOC_AI_GROUPER_MODE", "alertbert").strip().lower()
+        )
+        self.alertbert_model_dir: str = os.getenv(
+            "SOC_AI_ALERTBERT_MODEL_DIR", "/app/models"
+        )
 
 
 settings = Settings()
