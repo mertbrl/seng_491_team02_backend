@@ -98,3 +98,20 @@ class IncidentsSummary(BaseModel):
 class FeedbackRequest(BaseModel):
     decision: AnalystDecision
     note: str | None = None
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class ChatRequest(BaseModel):
+    message: str
+    history: list[ChatMessage] = Field(default_factory=list)
+
+
+class ChatResponse(BaseModel):
+    reply: str
+    citedDocIds: list[str] = Field(default_factory=list)
+    mode: Literal["ollama", "evidence_assistant"]
+    timestamp: str

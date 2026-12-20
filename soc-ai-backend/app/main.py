@@ -5,10 +5,12 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 
+from .chat_service import answer_incident_chat
 from .config import settings
 from .indexer_client import WazuhIndexerClient, utc_now_iso
 from .investigator import compute_summary, run_pipeline
-from .models import FeedbackRequest, Incident
+from .models import ChatRequest, FeedbackRequest, Incident
+from .normalizer import normalize_wcs_finding
 from .seeder import seed_demo_scenarios
 
 indexer = WazuhIndexerClient(settings)
@@ -96,6 +98,43 @@ def get_incident(incident_id: str) -> dict[str, Any]:
     if not hit:
         raise HTTPException(status_code=404, detail=f"Incident not found: {incident_id}")
     return {"incident": hit["_source"]}
+
+
+@app.get("/api/incidents/{incident_id}/alerts")
+def get_incident_alerts(incident_id: str) -> dict[str, Any]:
+    hit = indexer.get_doc(settings.incidents_index, incident_id)
+    if not hit:
+        raise HTTPException(status_code=404, detail=f"Incident not found: {incident_id}")
+    inc = Incident.model_validate(hit["_source"])
+    raw_hits = indexer.search(
+        settings.findings_pattern,
+        {
+            "bool": {
+                "must": [
+                    {"term": {"wazuh.agent.name": inc.host}},
+                    {"term": {"source.ip": inc.sourceIp}},
+                ]
+            }
+        },
+        size=200,
+        sort=[{"@timestamp": "desc"}],
+    )
+    alerts = [normalize_wcs_finding(h).model_dump() for h in raw_hits]
+    return {
+        "incidentId": incident_id,
+        "total": len(alerts),
+        "alerts": alerts,
+    }
+
+
+@app.post("/api/incidents/{incident_id}/chat")
+def chat_with_incident(incident_id: str, payload: ChatRequest) -> dict[str, Any]:
+    hit = indexer.get_doc(settings.incidents_index, incident_id)
+    if not hit:
+        raise HTTPException(status_code=404, detail=f"Incident not found: {incident_id}")
+    inc = Incident.model_validate(hit["_source"])
+    resp = answer_incident_chat(settings, inc, payload.message, payload.history)
+    return resp.model_dump()
 
 
 @app.post("/api/incidents/{incident_id}/feedback")

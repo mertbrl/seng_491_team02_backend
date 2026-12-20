@@ -50,6 +50,10 @@ docker run --rm -v "${PLUGIN_DIR}:/plugin" -w /plugin node:22-alpine \
 echo "[5/6] Writing docker-compose.override.yml and starting stack..."
 cat > "${SINGLE_NODE_DIR}/docker-compose.override.yml" <<EOF
 services:
+  wazuh.indexer:
+    environment:
+      - OPENSEARCH_JAVA_OPTS=-Xms4g -Xmx4g
+
   wazuh.dashboard:
     environment:
       - SOC_AI_BACKEND_URL=http://soc-ai-backend:8000

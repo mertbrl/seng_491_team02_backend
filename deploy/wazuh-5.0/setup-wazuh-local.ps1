@@ -69,6 +69,10 @@ $PluginBuildUnix = (Join-Path $PluginDir "build\opensearch-dashboards\socInvesti
 $BackendUnix = $SocAiBackendDir -replace '\\', '/'
 $OverrideContent = @"
 services:
+  wazuh.indexer:
+    environment:
+      - OPENSEARCH_JAVA_OPTS=-Xms4g -Xmx4g
+
   wazuh.dashboard:
     environment:
       - SOC_AI_BACKEND_URL=http://soc-ai-backend:8000
