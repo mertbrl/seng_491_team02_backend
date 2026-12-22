@@ -16,6 +16,13 @@ Bu doküman `soc-ai-backend` ile Wazuh 5.0 Indexer / Case Management arasındaki
 ## 3. Yeniden Gruplamada Kararlı Incident ID
 - Yeni gruplanan her kümenin `memberFindingIds` listesi, mevcut `soc-ai-incidents` kayıtlarıyla karşılaştırılır.
 - **Jaccard örtüşmesi ≥ `0.50`** ise veya mevcut bir incident'ın `anchorFindingId` değeri yeni kümenin içindeyse aynı `INC-...` kimliği yeniden kullanılır; `analystDecision`, `analystNote` ve `caseStatus` korunur.
+- Yeni bir küme aynı anda birden fazla eski incident ile örtüşürse (örn. ikisi de Jaccard ≥ `0.50`), deterministik olarak en yüksek `(score, jaccard)` değeri seçilir (`score = jaccard + (0.25 if anchor_hit else 0.0)`); tam eşitlik durumunda **leksikografik olarak en küçük `incident_id`** kazanır.
+
+## 4. Seçilebilir Gruplayıcı Arayüzü (`alertbert | histogram | baseline`)
+- `group_alerts(alerts, mode=...)` üç modu destekler:
+  - `alertbert`: Eğitilmiş RoPE MLM + Agglomerative Clustering (`AlertBERTGrouper`; checkpoint yoksa otomatik `baseline` fallback).
+  - `histogram`: Eğitimsiz, deterministik yerel token-histogram + Agglomerative Clustering (`group_alerts_histogram`, `grouping_method = "Token-Histogram (eğitimsiz, deterministik)"`).
+  - `baseline`: `(host, sourceIp)` bazlı entity korelasyonu (`group_alerts_baseline`).
 
 ## 4. 20 Yorum Sınırı ve Kısa Özet Kuralı
 - Wazuh 5.0 `wazuh.case.comments` alanına **yalnızca `[incident_id]` + kısa özet + (varsa) karışık küme uyarısı** yazılır. Ayrıntılı agent izi ve tam kanıtlar `soc-ai-investigations/{id}-latest` içinde tutulur.

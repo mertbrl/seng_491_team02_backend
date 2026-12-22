@@ -56,6 +56,7 @@ def resolve_stable_incident_id(
     new_set = set(member_finding_ids)
     best_match: dict[str, Any] | None = None
     best_score = -1.0
+    best_jaccard = -1.0
 
     for inc in existing_incidents:
         inc_id = str(inc.get("id") or "")
@@ -72,10 +73,26 @@ def resolve_stable_incident_id(
             jaccard = 0.0
 
         if jaccard >= jaccard_threshold or anchor_hit:
-            # Prefer higher Jaccard; anchor hit breaks ties upward
+            # Prefer higher (score, jaccard); exact ties break deterministically
+            # by lexicographically smallest incident_id.
             score = jaccard + (0.25 if anchor_hit else 0.0)
-            if score > best_score:
+            cand_is_better = (
+                best_match is None
+                or score > best_score + 1e-12
+                or (
+                    abs(score - best_score) <= 1e-12
+                    and (
+                        jaccard > best_jaccard + 1e-12
+                        or (
+                            abs(jaccard - best_jaccard) <= 1e-12
+                            and inc_id < str(best_match["id"])
+                        )
+                    )
+                )
+            )
+            if cand_is_better:
                 best_score = score
+                best_jaccard = jaccard
                 best_match = inc
 
     if best_match is not None:
@@ -304,6 +321,90 @@ def get_alertbert_grouper(model_dir: str | Path) -> AlertBERTGrouper:
     return _active_grouper
 
 
+def group_alerts_histogram(
+    alerts: list[CanonicalAlert],
+    radius: int = 5,
+    distance_threshold: float = 0.18,
+    w_emb: float = 0.80,
+    w_time: float = 0.20,
+    w_host: float = 0.0,
+    max_time_gap_sec: float = 1800.0,
+) -> list[AlertGroup]:
+    """
+    Non-neural, deterministic local token-histogram grouper using AgglomerativeClustering.
+    Selectable behind group_alerts(..., mode="histogram") as a cheap, explainable alternative
+    to AlertBERT.
+    """
+    if not alerts:
+        return []
+
+    items = sorted(alerts, key=lambda a: (a.timestamp, a.alertId))
+    entity_buckets: dict[tuple[str, str], list[int]] = {}
+    for idx, a in enumerate(items):
+        entity_buckets.setdefault((a.host, a.sourceIp), []).append(idx)
+
+    groups: list[AlertGroup] = []
+    for (host, source_ip), idxs in entity_buckets.items():
+        sub_items = [items[i] for i in idxs]
+        if len(sub_items) == 1:
+            labels = np.array([0], dtype=np.int32)
+        else:
+            tokens = [map_canonical_alert_to_token(a) for a in sub_items]
+            uniq = sorted(set(tokens))
+            tok_to_id = {t: i for i, t in enumerate(uniq)}
+            ids = [tok_to_id[t] for t in tokens]
+            n = len(sub_items)
+            v = len(uniq)
+            embeddings = np.zeros((n, v), dtype=np.float32)
+            for i in range(n):
+                lo = max(0, i - radius)
+                hi = min(n, i + radius + 1)
+                for j in range(lo, hi):
+                    embeddings[i, ids[j]] += 1.0
+                # Slight extra weight on the alert's own token
+                embeddings[i, ids[i]] += 1.0
+                norm = float(np.linalg.norm(embeddings[i]))
+                if norm > 0:
+                    embeddings[i] /= norm
+
+            sub_ts = np.array([_parse_ts_sec(a.timestamp) for a in sub_items], dtype=np.float64)
+            sub_hosts = [a.host for a in sub_items]
+            labels = cluster_alert_embeddings(
+                embeddings=embeddings,
+                timestamps=sub_ts,
+                hosts=sub_hosts,
+                distance_threshold=distance_threshold,
+                w_emb=w_emb,
+                w_time=w_time,
+                w_host=w_host,
+                max_time_gap_sec=max_time_gap_sec,
+            )
+
+        by_cluster: dict[int, list[CanonicalAlert]] = {}
+        for pos, cid in enumerate(labels):
+            by_cluster.setdefault(int(cid), []).append(sub_items[pos])
+
+        for cid, c_items in by_cluster.items():
+            c_items.sort(key=lambda a: a.timestamp)
+            anchor = _pick_anchor(c_items)
+            extra = "" if len(by_cluster) == 1 else f"c{cid}"
+            groups.append(
+                AlertGroup(
+                    incident_id=_deterministic_incident_id(host, source_ip, extra=extra),
+                    alerts=c_items,
+                    anchor=anchor,
+                    host=host,
+                    source_ip=source_ip,
+                    first_seen=c_items[0].timestamp,
+                    last_seen=c_items[-1].timestamp,
+                    grouping_method="Token-Histogram (eğitimsiz, deterministik)",
+                )
+            )
+
+    groups.sort(key=lambda g: (-g.anchor.severityScore, -len(g.alerts), g.incident_id))
+    return groups
+
+
 def group_alerts(
     alerts: list[CanonicalAlert],
     mode: str = "alertbert",
@@ -311,6 +412,8 @@ def group_alerts(
 ) -> list[AlertGroup]:
     if mode == "baseline":
         return group_alerts_baseline(alerts)
+    if mode == "histogram":
+        return group_alerts_histogram(alerts)
     grouper = get_alertbert_grouper(model_dir)
     if grouper.loaded:
         return grouper.group(alerts)

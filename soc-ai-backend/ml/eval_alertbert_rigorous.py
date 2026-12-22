@@ -53,7 +53,7 @@ ALL_SCENARIOS = [
 
 NEURAL_SEEDS = [42, 101, 202, 303, 404]
 TIME_DELTA_GRID = [5, 10, 15, 30, 60, 120, 300, 600]
-ALERTBERT_THR_GRID = [0.04, 0.06, 0.08, 0.10, 0.12, 0.15, 0.18, 0.22, 0.26, 0.32]
+ALERTBERT_THR_GRID = [0.005, 0.01, 0.02, 0.03, 0.04, 0.06, 0.08, 0.10, 0.12, 0.15, 0.18, 0.22, 0.26, 0.32]
 
 HARD_NOISE_TOKENS = {
     "wazuh:web_access",
@@ -573,8 +573,8 @@ def _eval_embeddings_with_sweep(
             preds = cluster_alert_embeddings(
                 embs, ts, hosts, distance_threshold=thr, w_emb=w_emb, w_time=w_time, w_host=w_host
             )
-            sweep[f"{thr:.2f}"] = _compute_metrics(labels, preds, sim)
-        return sweep[f"{best_thr:.2f}"], sweep
+            sweep[f"{thr:.3f}"] = _compute_metrics(labels, preds, sim)
+        return sweep[f"{best_thr:.3f}"], sweep
 
     res_a, sweep_a = _run_sweep(test_win_a, win_a_embs)
     res_b, sweep_b = (None, {})
@@ -636,7 +636,7 @@ def _agg_runs(runs: list[dict[str, Any]], bench: str) -> dict[str, Any] | None:
 def _agg_sweep(runs: list[dict[str, Any]], sweep_key: str) -> dict[str, dict[str, float]]:
     out: dict[str, dict[str, float]] = {}
     for thr in ALERTBERT_THR_GRID:
-        tk = f"{thr:.2f}"
+        tk = f"{thr:.3f}"
         vals = [r[sweep_key][tk] for r in runs if tk in r.get(sweep_key, {}) and r[sweep_key][tk]]
         if not vals:
             continue
@@ -674,10 +674,11 @@ def main() -> None:
     load_sec = round(time.time() - t_load, 1)
     print(f"  Loaded all 8 scenarios in {load_sec}s.", flush=True)
 
-    print("\n=== [2/4] Running 8-fold LOSO-CV (M1, M2, M5 deterministic + M3, M4, M6 x 5 seeds) ===", flush=True)
+    print("\n=== [2/4] Running 8-fold LOSO-CV (M1, M2, M5, M5b deterministic + M3, M4, M6 x 5 seeds) ===", flush=True)
     per_fold: dict[str, Any] = {}
     sweeps_by_method_fold: dict[str, dict[str, list[dict[str, dict[str, float]]]]] = {
-        m: {"sweep_a": [], "sweep_b": []} for m in ("m3_rope_noh", "m4_rope_full", "m5_hist", "m6_norope_noh")
+        m: {"sweep_a": [], "sweep_b": []}
+        for m in ("m3_rope_noh", "m4_rope_full", "m5_hist", "m5b_hist_timeless", "m6_norope_noh")
     }
 
     for fold_idx, test_scen in enumerate(ALL_SCENARIOS):
@@ -738,13 +739,17 @@ def main() -> None:
         m1_a, m2_a = _eval_bl(test_win_a)
         m1_b, m2_b = _eval_bl(test_win_b)
 
-        # M5: Non-neural Token-Histogram + Time baseline
+        # M5 (Token-Histogram + Time) & M5b (Pure Timeless Token-Histogram)
+        hist_val_embs = compute_token_histogram_embeddings(val_window, vocab)
+        hist_a_embs = compute_token_histogram_embeddings(test_win_a, vocab)
+        hist_b_embs = compute_token_histogram_embeddings(test_win_b, vocab) if test_win_b else None
+
         m5_res = _eval_embeddings_with_sweep(
-            val_embs=compute_token_histogram_embeddings(val_window, vocab),
+            val_embs=hist_val_embs,
             val_window=val_window,
-            win_a_embs=compute_token_histogram_embeddings(test_win_a, vocab),
+            win_a_embs=hist_a_embs,
             test_win_a=test_win_a,
-            win_b_embs=compute_token_histogram_embeddings(test_win_b, vocab) if test_win_b else None,
+            win_b_embs=hist_b_embs,
             test_win_b=test_win_b,
             w_emb=0.80,
             w_time=0.20,
@@ -753,6 +758,21 @@ def main() -> None:
         sweeps_by_method_fold["m5_hist"]["sweep_a"].append(m5_res["sweep_a"])
         if m5_res["sweep_b"]:
             sweeps_by_method_fold["m5_hist"]["sweep_b"].append(m5_res["sweep_b"])
+
+        m5b_res = _eval_embeddings_with_sweep(
+            val_embs=hist_val_embs,
+            val_window=val_window,
+            win_a_embs=hist_a_embs,
+            test_win_a=test_win_a,
+            win_b_embs=hist_b_embs,
+            test_win_b=test_win_b,
+            w_emb=1.0,
+            w_time=0.0,
+            w_host=0.0,
+        )
+        sweeps_by_method_fold["m5b_hist_timeless"]["sweep_a"].append(m5b_res["sweep_a"])
+        if m5b_res["sweep_b"]:
+            sweeps_by_method_fold["m5b_hist_timeless"]["sweep_b"].append(m5b_res["sweep_b"])
 
         # Neural runs: 5 seeds for RoPE (M3/M4) + 5 seeds for no-RoPE (M6)
         m3_runs: list[dict[str, Any]] = []
@@ -817,15 +837,18 @@ def main() -> None:
             "m1_delta_sec": best_d1,
             "m2_delta_sec": best_d2,
             "m5_thr": m5_res["threshold"],
+            "m5b_thr": m5b_res["threshold"],
             "m1_a": m1_a,
             "m2_a": m2_a,
             "m5_a": m5_res["bench_a"],
+            "m5b_a": m5b_res["bench_a"],
             "m3_a": _agg_runs(m3_runs, "bench_a"),
             "m4_a": _agg_runs(m4_runs, "bench_a"),
             "m6_a": _agg_runs(m6_runs, "bench_a"),
             "m1_b": m1_b,
             "m2_b": m2_b,
             "m5_b": m5_res["bench_b"],
+            "m5b_b": m5b_res["bench_b"],
             "m3_b": _agg_runs(m3_runs, "bench_b"),
             "m4_b": _agg_runs(m4_runs, "bench_b"),
             "m6_b": _agg_runs(m6_runs, "bench_b"),
@@ -833,6 +856,7 @@ def main() -> None:
         print(
             f"  Fold {fold_idx+1}/8 [{test_scen:15s}] done in {time.time()-tf:.1f}s | "
             f"A AUC: M1={m1_a['roc_auc']:.3f} M2={m2_a['roc_auc']:.3f} M5={m5_res['bench_a']['roc_auc']:.3f} "
+            f"M5B={m5b_res['bench_a']['roc_auc']:.3f} "
             f"M6={per_fold[test_scen]['m6_a']['roc_auc']['mean']:.3f} "
             f"M3={per_fold[test_scen]['m3_a']['roc_auc']['mean']:.3f} "
             f"M4={per_fold[test_scen]['m4_a']['roc_auc']['mean']:.3f}",
@@ -852,12 +876,16 @@ def main() -> None:
     comparisons = [
         ("m2_host_td_minus_m1_td", "m2", "m1"),
         ("m5_hist_minus_m1_td", "m5", "m1"),
+        ("m5b_minus_m1", "m5b", "m1"),
+        ("m5b_minus_m5", "m5b", "m5"),
         ("m6_norope_minus_m5_hist", "m6", "m5"),
+        ("m6_minus_m5b", "m6", "m5b"),
         ("m3_rope_minus_m6_norope", "m3", "m6"),
         ("m4_full_minus_m3_noh", "m4", "m3"),
         ("m4_full_minus_m2_host_td", "m4", "m2"),
         ("m3_rope_minus_m1_td", "m3", "m1"),
         ("m3_rope_minus_m5_hist", "m3", "m5"),
+        ("m3_minus_m5b", "m3", "m5b"),
     ]
     paired: dict[str, Any] = {"bench_a": {}, "bench_b": {}}
     for bk, suf in [("bench_a", "a"), ("bench_b", "b")]:
@@ -872,14 +900,14 @@ def main() -> None:
                         deltas.append(vl - vr)
                 paired[bk][name][metric] = _bootstrap_ci(deltas)
 
-    # Aggregate threshold sensitivity table across 8 folds
-    thr_sensitivity: dict[str, Any] = {}
+    # Aggregate threshold sensitivity table across 8 folds (oracle inspection only)
+    thr_sensitivity_methods: dict[str, Any] = {}
     for mk, sweeps in sweeps_by_method_fold.items():
-        thr_sensitivity[mk] = {}
+        thr_sensitivity_methods[mk] = {}
         for sk in ("sweep_a", "sweep_b"):
             rows: dict[str, Any] = {}
             for thr in ALERTBERT_THR_GRID:
-                tk = f"{thr:.2f}"
+                tk = f"{thr:.3f}"
                 fold_vals = [fs[tk] for fs in sweeps[sk] if tk in fs]
                 if not fold_vals:
                     continue
@@ -891,12 +919,17 @@ def main() -> None:
                     "purity_mean": round(float(np.mean([x["purity"] for x in fold_vals])), 4),
                     "n_clusters_mean": round(float(np.mean([x["n_clusters"] for x in fold_vals])), 1),
                 }
-            thr_sensitivity[mk][sk] = rows
+            thr_sensitivity_methods[mk][sk] = rows
+
+    thr_sensitivity: dict[str, Any] = {
+        "note": "Oracle threshold sweep for sensitivity inspection only; reported performance uses strictly train-calibrated thresholds.",
+        "methods": thr_sensitivity_methods,
+    }
 
     # Overall means per method
     overall_means: dict[str, Any] = {"bench_a": {}, "bench_b": {}}
     for bk, suf in [("bench_a", "a"), ("bench_b", "b")]:
-        for m in ("m1", "m2", "m5", "m6", "m3", "m4"):
+        for m in ("m1", "m2", "m5", "m5b", "m6", "m3", "m4"):
             overall_means[bk][m] = {}
             for metric in ["roc_auc", "f1", "purity", "v_measure"]:
                 vals = [v for s in ALL_SCENARIOS if (v := _val(per_fold[s], f"{m}_{suf}", metric)) is not None]
@@ -916,11 +949,14 @@ def main() -> None:
             "methods": {
                 "M1": "Time-Delta only (deterministic, calibrated per fold)",
                 "M2": "Real Host + Time-Delta (deterministic, calibrated per fold)",
-                "M5": "Token-Histogram + Time (non-neural local context bag-of-tokens, radius=5, calibrated per fold)",
+                "M5": "Token-Histogram + Time (non-neural local context bag-of-tokens, radius=5, w_emb=0.80, w_time=0.20, calibrated per fold)",
+                "M5b": "Pure Token-Histogram (timeless non-neural local context bag-of-tokens, radius=5, w_emb=1.0, w_time=0.0, w_host=0.0, calibrated per fold)",
                 "M6": "AlertBERT without RoPE time encoding (no-host, 5 seeds)",
                 "M3": "AlertBERT with RoPE time encoding (no-host, 5 seeds)",
                 "M4": "AlertBERT with RoPE + Real Host (full, 5 seeds)",
             },
+            "m1_f1_change_note": "M1 Bench A F1 changed from 0.466 (prior run) to 0.550 because switching sec_bucket=(int(ts), token, host) from constant agent.name='wazuh-client' to derived real hosts (8-14 hosts/scenario) changed burst-capping.",
+            "threshold_grid": ALERTBERT_THR_GRID,
             "hard_noise_tokens": sorted(HARD_NOISE_TOKENS),
             "benchmark_b_shared_host": True,
             "epochs": EPOCHS,
@@ -936,7 +972,7 @@ def main() -> None:
     print(f"\n=== [3/4] OVERALL MEANS (8 folds, {total_sec}s) ===", flush=True)
     for bk in ("bench_a", "bench_b"):
         print(f"\n[{bk}]")
-        for m in ("m1", "m2", "m5", "m6", "m3", "m4"):
+        for m in ("m1", "m2", "m5", "m5b", "m6", "m3", "m4"):
             om = overall_means[bk][m]
             print(f"  {m.upper():3s} | AUC={om['roc_auc']:.4f} | F1={om['f1']:.4f} | Purity={om['purity']:.4f} | V={om['v_measure']:.4f}")
 

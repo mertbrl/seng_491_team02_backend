@@ -10,7 +10,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.config import Settings
-from app.grouper import detect_mixed_cluster, resolve_stable_incident_id
+from app.grouper import detect_mixed_cluster, group_alerts, resolve_stable_incident_id
 from app.models import CanonicalAlert, EvidenceItem, Incident
 from app.wazuh_adapter import WazuhAdapter
 
@@ -281,3 +281,55 @@ def test_mixed_cluster_warning_propagated_to_wazuh_case() -> None:
     assert case_obj is not None
     assert "mixed-cluster" in case_obj["tags"]
     assert any("Karisik kume" in c["comment"] for c in case_obj["comments"])
+
+
+def test_regrouping_two_overlapping_old_incidents_deterministic_tiebreak() -> None:
+    # Exact tie: both old incidents have Jaccard = 2/4 = 0.50 and no anchor hit.
+    inc_b = {
+        "id": "INC-BBBB2222",
+        "anchorFindingId": "X1",
+        "memberFindingIds": ["F1", "F2"],
+    }
+    inc_a = {
+        "id": "INC-AAAA1111",
+        "anchorFindingId": "Y1",
+        "memberFindingIds": ["F3", "F4"],
+    }
+    new_members = ["F1", "F2", "F3", "F4"]
+
+    # Regardless of input order, lexicographically smallest incident_id wins.
+    sid_1, _ = resolve_stable_incident_id(new_members, "INC-NEW00001", [inc_b, inc_a])
+    sid_2, _ = resolve_stable_incident_id(new_members, "INC-NEW00001", [inc_a, inc_b])
+    assert sid_1 == "INC-AAAA1111"
+    assert sid_2 == "INC-AAAA1111"
+
+    # Higher Jaccard beats lexicographically smaller incident_id (no anchor hit).
+    inc_b_higher = {
+        "id": "INC-BBBB2222",
+        "anchorFindingId": "X1",
+        "memberFindingIds": ["F1", "F2", "F3"],  # Jaccard = 3/4 = 0.75
+    }
+    sid_3, _ = resolve_stable_incident_id(new_members, "INC-NEW00001", [inc_a, inc_b_higher])
+    assert sid_3 == "INC-BBBB2222"
+
+
+def test_histogram_grouper_mode_selectable() -> None:
+    alerts = [
+        _alert("F1", title="SSH authentication failure for admin", severity="high", score=0.80, ts="2026-12-20T10:00:00Z"),
+        _alert("F2", title="SSH authentication failure for root", severity="high", score=0.82, ts="2026-12-20T10:00:10Z"),
+        _alert("F3", title="Dovecot IMAP login normal mail activity", severity="low", score=0.20, ts="2026-12-20T10:00:15Z"),
+    ]
+    g_run1 = group_alerts(alerts, mode="histogram")
+    g_run2 = group_alerts(alerts, mode="histogram")
+
+    assert len(g_run1) >= 1
+    assert all(g.grouping_method == "Token-Histogram (eğitimsiz, deterministik)" for g in g_run1)
+    assert [(g.incident_id, [a.alertId for a in g.alerts]) for g in g_run1] == [
+        (g.incident_id, [a.alertId for a in g.alerts]) for g in g_run2
+    ]
+    assert sum(len(g.alerts) for g in g_run1) == len(alerts)
+
+    # Confirm baseline mode remains independently selectable.
+    g_base = group_alerts(alerts, mode="baseline")
+    assert len(g_base) == 1
+    assert g_base[0].grouping_method == "Entity Korelasyonu (baseline)"
