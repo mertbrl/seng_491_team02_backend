@@ -68,7 +68,9 @@ class Incident(BaseModel):
     rawAlertCount: int
     sources: list[str]
     host: str
+    hosts: list[str] = Field(default_factory=list)
     sourceIp: str
+    topAlertTypes: list[str] = Field(default_factory=list)
     targetUser: str | None = None
     mitreTechniques: list[str] = Field(default_factory=list)
     firstSeen: str

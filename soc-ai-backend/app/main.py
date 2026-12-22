@@ -5,6 +5,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 
+from .case_opener import run_grouping_to_cases
 from .chat_service import answer_incident_chat
 from .config import settings
 from .grouper import get_alertbert_grouper
@@ -212,6 +213,13 @@ def submit_feedback(incident_id: str, payload: FeedbackRequest) -> dict[str, Any
         "incident": inc.model_dump(),
         "summary": compute_summary(incidents).model_dump(),
     }
+
+
+@app.post("/api/grouping/run")
+def trigger_grouping_to_cases(mode: str | None = None) -> dict[str, Any]:
+    return run_grouping_to_cases(
+        indexer, settings, grouper_mode=mode, adapter=wazuh_adapter
+    )
 
 
 @app.post("/api/cases/reconcile")

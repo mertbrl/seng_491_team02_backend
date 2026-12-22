@@ -24,9 +24,15 @@ Bu doküman `soc-ai-backend` ile Wazuh 5.0 Indexer / Case Management arasındaki
   - `histogram`: Eğitimsiz, deterministik yerel token-histogram + Agglomerative Clustering (`group_alerts_histogram`, `grouping_method = "Token-Histogram (eğitimsiz, deterministik)"`).
   - `baseline`: `(host, sourceIp)` bazlı entity korelasyonu (`group_alerts_baseline`).
 
-## 4. 20 Yorum Sınırı ve Kısa Özet Kuralı
+## 5. 20 Yorum Sınırı ve Kısa Özet Kuralı
 - Wazuh 5.0 `wazuh.case.comments` alanına **yalnızca `[incident_id]` + kısa özet + (varsa) karışık küme uyarısı** yazılır. Ayrıntılı agent izi ve tam kanıtlar `soc-ai-investigations/{id}-latest` içinde tutulur.
-- `comments` sayısı **20'ye ulaştığında** insan analist notları silinmez; yalnızca en son `soc-ai-agent` yorumu yerinde güncellenir.
+- `comments` sayısı **20'ye ulaştığında** insan analist notları silinmez; yalnızca en son otomatik yorum (`soc-ai-agent` veya `soc-ai-grouper`) yerinde güncellenir.
 
-## 5. Karışık Küme Uyarısı
+## 6. Karışık Küme Uyarısı
 - Bir küme ≥ 4 farklı semantik alarm tipi içeriyor veya benign-benzeri (`mail_activity`, `tls_traffic`, `cron_job`, `av_activity`) ile saldırı-benzeri token'ları birleştiriyorsa `mixedClusterWarning = true` işaretlenir ve hem eklenti ekranında hem `wazuh.case` yorumunda/etiketinde (`mixed-cluster`) gösterilir.
+
+## 7. Gruplama → Case Açma Akışı (`POST /api/grouping/run`)
+- Ajan veya LLM beklemeden doğrudan `group_alerts` çıktısı önce `soc-ai-incidents` (tek doğru kaynak) indeksine yazılır, ardından anchor finding üzerinde `wazuh.case` otomatik açılır.
+- Gruplama yorumu yalnızca `[incident_id]`, alarm sayısı, host listesi, zaman aralığı (`firstSeen - lastSeen`), en yüksek severity, ana alarm türleri ve (gerekiyorsa) karışık küme uyarısını içerir.
+- **İdempotent tekrar çalıştırma:** Aynı gruplama tekrar çalıştığında ikinci case açılmaz, son otomatik yorum aynıysa yorum kopyalanmaz; mevcut `analystDecision`, `analystNote` ve analistin seçtiği `caseStatus` korunur.
+- `wazuh.case` okuma/yazma hatasında incident kaybolmaz: `caseSyncStatus = "pending_retry"` yazılır ve `POST /api/cases/reconcile` ile tamamlanır (ajan izi olmayan incident'lar `sync_grouping_case` üzerinden yeniden senkronize edilir).

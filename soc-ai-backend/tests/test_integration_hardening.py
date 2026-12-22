@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from app.case_opener import run_grouping_to_cases
 from app.config import Settings
 from app.grouper import detect_mixed_cluster, group_alerts, resolve_stable_incident_id
 from app.models import CanonicalAlert, EvidenceItem, Incident
@@ -39,7 +40,8 @@ class FakeIndexer:
         results = []
         for (idx, did), src in self.docs.items():
             if index_pattern.endswith("*"):
-                if not idx.startswith(index_pattern[:-1]):
+                prefix = index_pattern[:-1]
+                if not (idx.startswith(prefix) or idx.startswith(f".ds-{prefix}")):
                     continue
             elif idx != index_pattern:
                 continue
@@ -333,3 +335,157 @@ def test_histogram_grouper_mode_selectable() -> None:
     g_base = group_alerts(alerts, mode="baseline")
     assert len(g_base) == 1
     assert g_base[0].grouping_method == "Entity Korelasyonu (baseline)"
+
+
+def _wcs_finding(
+    doc_id: str,
+    title: str,
+    level: str,
+    ts: str,
+    host: str = "web-01",
+    source_ip: str = "198.51.100.42",
+    integration: str = "sshd",
+    action: str = "ssh_login",
+    category: str = "authentication",
+    index: str = ".ds-wazuh-findings-v5-access-management-000001",
+) -> tuple[str, str, dict[str, Any]]:
+    return (
+        index,
+        doc_id,
+        {
+            "@timestamp": ts,
+            "event": {
+                "action": action,
+                "category": [category],
+                "kind": "event",
+                "outcome": "failure",
+                "original": f"{host} {integration}: {title} from {source_ip}",
+            },
+            "source": {"ip": source_ip},
+            "destination": {"ip": "10.0.1.11", "port": 22},
+            "wazuh": {
+                "agent": {"id": "001", "name": host, "host": {"hostname": host}},
+                "integration": {"name": integration, "category": "access-management"},
+                "rule": {"id": f"rule-{doc_id}", "title": title, "level": level},
+            },
+        },
+    )
+
+
+def test_grouping_to_cases_idempotent_no_duplicate_comments_and_preserves_analyst_state() -> None:
+    cfg = Settings()
+    idx = FakeIndexer()
+    adapter = WazuhAdapter(idx, cfg)  # type: ignore[arg-type]
+
+    for entry in [
+        _wcs_finding("F1", "SSH authentication failure for admin", "high", "2026-12-20T10:00:00Z"),
+        _wcs_finding("F2", "SSH authentication failure for root", "high", "2026-12-20T10:00:10Z"),
+        _wcs_finding("F3", "SSH successful login following multiple failures", "critical", "2026-12-20T10:00:30Z"),
+    ]:
+        idx.docs[(entry[0], entry[1])] = entry[2]
+
+    # Run #1: grouping -> SoT -> anchor wazuh.case (no agent involved)
+    res1 = run_grouping_to_cases(idx, cfg, grouper_mode="histogram", adapter=adapter)  # type: ignore[arg-type]
+    assert res1["incidentCount"] == 1
+    assert res1["casesSynced"] == 1
+    assert res1["casesPendingRetry"] == 0
+    inc1 = res1["incidents"][0]
+    assert inc1["agentTrace"] == []
+    assert inc1["caseSyncStatus"] == "synced"
+
+    case_docs_1 = [
+        (k, v["wazuh"]["case"])
+        for k, v in idx.docs.items()
+        if k[0].startswith(".ds-wazuh-findings-v5-") and ((v.get("wazuh") or {}).get("case"))
+    ]
+    assert len(case_docs_1) == 1
+    anchor_key, case_1 = case_docs_1[0]
+    assert len(case_1["comments"]) == 1
+    c_text = case_1["comments"][0]["comment"]
+    assert f"[{inc1['id']}]" in c_text
+    assert "3 alarm" in c_text
+    assert "Hostlar: web-01" in c_text
+    assert "Zaman: 2026-12-20T10:00:00Z - 2026-12-20T10:00:30Z" in c_text
+    assert "Severity: critical" in c_text
+    assert "Turler:" in c_text
+
+    # Apply analyst decision & note on both SoT and wazuh.case
+    saved_inc = Incident.model_validate(idx.get_doc(cfg.incidents_index, inc1["id"])["_source"])  # type: ignore[index]
+    saved_inc.analystDecision = "true_positive"
+    saved_inc.analystNote = "Onaylandi - kritik"
+    saved_inc.caseStatus = "acknowledged"
+    idx.index_doc(cfg.incidents_index, saved_inc.id, saved_inc.model_dump())
+    st_fb, _ = adapter.sync_analyst_feedback(
+        saved_inc, "acknowledged", "Analist karari: True Positive. Not: Onaylandi - kritik"
+    )
+    assert st_fb == "synced"
+    comment_count_before_rerun = len(idx.docs[anchor_key]["wazuh"]["case"]["comments"])
+    assert comment_count_before_rerun == 2
+
+    # Run #2: re-run grouping on identical findings
+    res2 = run_grouping_to_cases(idx, cfg, grouper_mode="histogram", adapter=adapter)  # type: ignore[arg-type]
+    assert res2["incidentCount"] == 1
+    inc2 = res2["incidents"][0]
+    assert inc2["id"] == inc1["id"]
+    assert inc2["analystDecision"] == "true_positive"
+    assert inc2["analystNote"] == "Onaylandi - kritik"
+    assert inc2["caseStatus"] == "acknowledged"
+
+    case_docs_2 = [
+        (k, v["wazuh"]["case"])
+        for k, v in idx.docs.items()
+        if k[0].startswith(".ds-wazuh-findings-v5-") and ((v.get("wazuh") or {}).get("case"))
+    ]
+    assert len(case_docs_2) == 1
+    case_2 = case_docs_2[0][1]
+    assert case_2["status"] == "acknowledged"
+    assert len(case_2["comments"]) == comment_count_before_rerun
+    assert any("Onaylandi - kritik" in c["comment"] for c in case_2["comments"])
+
+
+def test_grouping_to_cases_pending_retry_and_reconcile() -> None:
+    cfg = Settings()
+    idx = FakeIndexer()
+    adapter = WazuhAdapter(idx, cfg)  # type: ignore[arg-type]
+
+    for entry in [
+        _wcs_finding("M1", "SSH authentication failure for admin", "high", "2026-12-20T11:00:00Z", host="mail-01"),
+        _wcs_finding(
+            "M2",
+            "Dovecot IMAP login normal mail activity",
+            "low",
+            "2026-12-20T11:00:10Z",
+            host="mail-01",
+            integration="dovecot",
+            action="mail_login",
+            category="email",
+        ),
+    ]:
+        idx.docs[(entry[0], entry[1])] = entry[2]
+
+    # Simulate Wazuh Case write outage during grouping
+    idx.fail_case_update = True
+    res = run_grouping_to_cases(idx, cfg, grouper_mode="baseline", adapter=adapter)  # type: ignore[arg-type]
+    assert res["incidentCount"] == 1
+    assert res["casesSynced"] == 0
+    assert res["casesPendingRetry"] == 1
+    inc = res["incidents"][0]
+    assert inc["caseSyncStatus"] == "pending_retry"
+    assert inc["caseSyncError"] is not None
+    assert adapter.read_finding_case(inc["anchorFindingIndex"], inc["anchorFindingId"]) is None
+
+    # Recover Indexer & reconcile
+    idx.fail_case_update = False
+    rec = adapter.reconcile_pending_cases()
+    assert rec["checked"] == 1
+    assert rec["reconciled"] == 1
+    assert rec["stillPending"] == 0
+
+    reloaded = idx.get_doc(cfg.incidents_index, inc["id"])
+    assert reloaded is not None and reloaded["_source"]["caseSyncStatus"] == "synced"
+    case_obj = adapter.read_finding_case(inc["anchorFindingIndex"], inc["anchorFindingId"])
+    assert case_obj is not None
+    assert len(case_obj["comments"]) == 1
+    assert f"[{inc['id']}]" in case_obj["comments"][0]["comment"]
+    assert "Karisik kume" in case_obj["comments"][0]["comment"]
+    assert "mixed-cluster" in case_obj["tags"]

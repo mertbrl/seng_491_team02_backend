@@ -44,6 +44,7 @@ class WazuhIndexerClient:
                         "severity": {"type": "keyword"},
                         "verdict": {"type": "keyword"},
                         "caseStatus": {"type": "keyword"},
+                        "caseSyncStatus": {"type": "keyword"},
                         "analystDecision": {"type": "keyword"},
                         "host": {"type": "keyword"},
                         "sourceIp": {"type": "keyword"},
