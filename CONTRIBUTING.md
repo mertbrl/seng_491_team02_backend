@@ -1,48 +1,52 @@
 # Contributing to SENG 491 Team 02 — Backend
 
-This guide defines how the team collaborates on `mertbrl/seng_491_team02_backend` while keeping `main` clean, stable, and traceable.
+Bu doküman `mertbrl/seng_491_team02_backend` deposunda **tüm ekip üyeleri ve AI asistanlar** için zorunlu çalışma ve PR kurallarını tanımlar.
 
 ---
 
-## Golden Rules
+## Zorunlu Kurallar
 
-1. **Preserve existing work:** Do not delete, rename, or break existing backend modules, APIs, or configurations without coordination.
-2. **Do not push unfinished changes directly to `main`:** Always work on a dedicated branch for new features, fixes, or documentation updates.
-3. **Use Pull Requests (PRs):** Open a PR into `main` when your changes are ready, review the diff, and merge cleanly.
+1. **`main`'e direkt push yasaktır:** `main` branch'ine doğrudan commit veya push yapma. Her zaman kendi branch'inde çalış ve iş bitince **Pull Request (PR)** aç.
+2. **Merge yetkisi:** Merge işlemlerini **yalnızca Mert (`mertbrl`)** yapar. Diğer ekip üyeleri ve AI asistanlar PR merge edemez.
+3. **Branch adı formatı:** `<tür>/<isim>-<konu>`
+   - Tamamı küçük harf, kelimeler `-` ile ayrılmış, yalnızca ASCII karakter (Türkçe harf yok).
+   - **İzin verilen `<tür>` değerleri:** `feature`, `fix`, `refactor`, `docs`, `test`, `chore`
+   - **Ekip `<isim>` değerleri:** `mert`, `zeynep`, `yusuf`, `utku`
+   - **Örnekler:**
+     - `feature/zeynep-alert-triage-endpoint`
+     - `fix/yusuf-score-bug`
+     - `refactor/utku-adapter`
+     - `docs/mert-api-guide`
+     - `test/zeynep-grouping`
+     - `chore/mert-ci-setup`
+4. **Commit mesajı ve PR başlığı:** [Conventional Commits](https://www.conventionalcommits.org/) formatını kullan (örn. `feat(agent): add retry guard`, `fix(api): handle missing field`). Commit mesajında küçük farklar sorun değil; **PR başlığı temiz ve açıklayıcı olmalıdır.**
+5. **PR öncesi test ve açıklama:** PR açmadan önce `pytest soc-ai-backend/tests` çalıştırıp testlerin geçtiğini doğrula. PR açıklamasında ne yaptığını kısaca yaz.
+6. **Secret güvenliği ve mevcut kodu koruma:** `.env`, `.env.*`, API anahtarı veya şifreleri asla commit/push etme. Mevcut backend modüllerini, API'leri veya yapılandırmaları koordinasyonsuz silme veya bozma.
 
 ---
 
-## Branch Naming Convention
+## Ekip Üyeleri
 
-Use clear, lowercase branch names with hyphens (`-`):
-
-- `feature/<name>-<topic>` — new features or backend capabilities
-  - Examples: `feature/zeynep-alert-triage-endpoint`, `feature/mert-anomaly-pipeline`, `feature/yusuf-auth-service`, `feature/utku-log-ingestion`
-- `fix/<name>-<issue>` — targeted bug fixes
-  - Example: `fix/zeynep-schema-validation`
-- `docs/<topic>` — `README.md`, `CONTRIBUTING.md`, API specs, or technical notes
-  - Example: `docs/add-contributing-guide`
-- `chore/<task>` — configuration, dependencies, or repository housekeeping
-
----
-
-## Team Members
-
-- **Mert** (`mertbrl`)
+- **Mert** (`mertbrl`) — *Tek merge yetkilisi*
 - **Zeynep** (`ZNurK`)
 - **Yusuf** (`yusuf06p`)
 - **Utku** (`sutkucanverdi`)
 
 ---
 
-## Basic Git Workflow
+## Git Akışı
 
 ```bash
 git checkout main
 git pull origin main
-git checkout -b feature/<name>-<topic>
+git checkout -b <tur>/<isim>-<konu>
 
-# make your changes
-git add .
+# değişiklikleri yap
+pytest soc-ai-backend/tests
+
+git add <ilgili-dosyalar>
 git commit -m "feat(<scope>): concise summary of change"
-git push -u origin feature/<name>-<topic>
+git push -u origin <tur>/<isim>-<konu>
+```
+
+Ardından GitHub üzerinde `main` branch'ine hedefleyen bir **Pull Request** açın ve **Mert (`mertbrl`)**'in onay/merge etmesini bekleyin.

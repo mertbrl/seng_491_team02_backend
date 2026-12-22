@@ -1,0 +1,16 @@
+---
+description: Strict Git branch, commit, and PR-only workflow rules for SENG 491 Team 02
+alwaysApply: true
+---
+
+# SENG 491 Team 02 — Git & PR Kuralları (Backend)
+
+- **`main`'e direkt push yasaktır.** Her değişiklik için güncel `main` üzerinden yeni branch aç ve bitince PR aç. Asla `git push origin main` çalıştırma.
+- **Merge yetkisi yalnızca Mert (`mertbrl`)'e aittir.** Hiçbir ekip üyesi veya AI asistan PR merge edemez.
+- **Zorunlu branch adı:** `<tür>/<isim>-<konu>` (küçük harf, ASCII, `-` ile ayrılmış).
+  - `<tür>`: `feature`, `fix`, `refactor`, `docs`, `test`, `chore`
+  - `<isim>`: `mert`, `zeynep`, `yusuf`, `utku`
+  - Örnek: `feature/zeynep-alert-filter`, `fix/yusuf-score-bug`, `chore/mert-ci-setup`
+- **Commit mesajı:** Conventional Commits (`feat(agent): ...`, `fix(adapter): ...`). PR başlığı mutlaka temiz ve açıklayıcı olmalı.
+- **PR öncesi kontrol:** `pytest soc-ai-backend/tests` komutunun geçtiğini doğrula ve PR açıklamasında yapılanları kısaca özetle.
+- **Secret yasağı:** `.env`, `.env.*`, API key, şifre veya credential asla commit/push edilmez.
