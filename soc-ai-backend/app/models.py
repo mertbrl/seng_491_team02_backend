@@ -84,6 +84,10 @@ class Incident(BaseModel):
     caseSyncError: str | None = None
     mixedClusterWarning: bool = False
     mixedClusterReason: str | None = None
+    mergedInto: str | None = None
+    mergedFrom: list[str] = Field(default_factory=list)
+    mergeConflictWarning: bool = False
+    mergeConflictReason: str | None = None
     analystDecision: AnalystDecision = "pending"
     analystNote: str | None = None
     updatedAt: str

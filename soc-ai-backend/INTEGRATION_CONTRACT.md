@@ -36,3 +36,10 @@ Bu doküman `soc-ai-backend` ile Wazuh 5.0 Indexer / Case Management arasındaki
 - Gruplama yorumu yalnızca `[incident_id]`, alarm sayısı, host listesi, zaman aralığı (`firstSeen - lastSeen`), en yüksek severity, ana alarm türleri ve (gerekiyorsa) karışık küme uyarısını içerir.
 - **İdempotent tekrar çalıştırma:** Aynı gruplama tekrar çalıştığında ikinci case açılmaz, son otomatik yorum aynıysa yorum kopyalanmaz; mevcut `analystDecision`, `analystNote` ve analistin seçtiği `caseStatus` korunur.
 - `wazuh.case` okuma/yazma hatasında incident kaybolmaz: `caseSyncStatus = "pending_retry"` yazılır ve `POST /api/cases/reconcile` ile tamamlanır (ajan izi olmayan incident'lar `sync_grouping_case` üzerinden yeniden senkronize edilir).
+
+## 8. Küme Birleştirme (`mergedInto`) ve Çelişkili Karar Koruması
+- Birleşen eski incident kayıtları **asla silinmez**: `mergedInto = <yeni_ID>` ve `caseStatus = "completed"` olarak işaretlenir; aktif listeden (`GET /api/incidents`) gizlenir (`GET /api/incidents/{id}` ve `?include_merged=true` ile hâlâ erişilebilir).
+- Birleşen eski incident'ın Wazuh case'i **`status = "completed"`**, **`"merged"`** etiketi ve **`"[<eski_ID>] <yeni_ID> ile birleştirildi."`** yorumuyla idempotent olarak kapatılır (hata olursa `pending_retry` → `/api/cases/reconcile`).
+- Eski analist kararı ve notu hem eski incident üzerinde korunur hem de yeni/birleşen incident'e (ve Wazuh case'ine) taşınır.
+- Birleşecek mevcut incident'larda **çelişkili analist kararları** (`true_positive` vs `false_positive`) varsa **otomatik birleştirme yapılmaz**; her iki kayıt da açık kalır ve `mergeConflictWarning = true` + `mergeConflictReason` ile analiste uyarı gösterilir.
+- Birleşen incident her zaman tüm üye alarmlar ve birleşen eski incident'lar arasındaki **en yüksek severity** değerini (`critical > high > medium > low`) korur ve `wazuh.case.severity` / `priority` alanlarını günceller.

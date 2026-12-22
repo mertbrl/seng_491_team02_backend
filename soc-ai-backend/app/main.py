@@ -38,7 +38,7 @@ app = FastAPI(
 )
 
 
-def _load_incidents() -> list[Incident]:
+def _load_incidents(include_merged: bool = False) -> list[Incident]:
     hits = indexer.search(
         settings.incidents_index,
         {"match_all": {}},
@@ -48,7 +48,10 @@ def _load_incidents() -> list[Incident]:
     items: list[Incident] = []
     for h in hits:
         try:
-            items.append(Incident.model_validate(h["_source"]))
+            inc = Incident.model_validate(h["_source"])
+            if not include_merged and inc.mergedInto:
+                continue
+            items.append(inc)
         except Exception:
             continue
     items.sort(
@@ -103,14 +106,14 @@ def get_alertbert_report() -> dict[str, Any]:
 
 
 @app.get("/api/incidents")
-def list_incidents() -> dict[str, Any]:
+def list_incidents(include_merged: bool = False) -> dict[str, Any]:
     indexer.ensure_soc_indices()
-    incidents = _load_incidents()
-    if not incidents:
+    incidents = _load_incidents(include_merged=include_merged)
+    if not incidents and indexer.count(settings.incidents_index) == 0:
         findings_count = indexer.count(settings.findings_pattern)
         if findings_count > 0:
             run_pipeline(indexer, settings)
-            incidents = _load_incidents()
+            incidents = _load_incidents(include_merged=include_merged)
     return {
         "summary": compute_summary(incidents).model_dump(),
         "incidents": [i.model_dump() for i in incidents],

@@ -555,3 +555,178 @@ def test_semantic_token_ignores_hostname_in_log() -> None:
         original='nginx: 203.0.113.10 - "GET /index.html HTTP/1.1" 200',
     )
     assert map_canonical_alert_to_token(nginx_web_log) == "wazuh:web_access"
+
+
+def test_merge_preserves_old_incident_hides_closes_case_upgrades_severity_and_carries_decision() -> None:
+    cfg = Settings()
+    idx = FakeIndexer()
+    adapter = WazuhAdapter(idx, cfg)  # type: ignore[arg-type]
+
+    # 3 findings from same (web-01, 198.51.100.42) that baseline groups into ONE merged cluster.
+    for entry in [
+        _wcs_finding("S1", "SSH authentication failure for admin", "high", "2026-12-20T12:00:00Z"),
+        _wcs_finding("S2", "SSH authentication failure for root", "high", "2026-12-20T12:00:10Z"),
+        _wcs_finding("S3", "SSH successful login following multiple failures", "critical", "2026-12-20T12:00:30Z"),
+    ]:
+        idx.docs[(entry[0], entry[1])] = entry[2]
+
+    # Pre-existing unmerged incidents:
+    # - INC-OLDHIGH (2 alerts, high, pending)
+    # - INC-OLDCRIT (1 alert, critical, true_positive + note)
+    f_high = _alert("S1", severity="high", score=0.80, ts="2026-12-20T12:00:00Z")
+    f_crit = _alert("S3", severity="critical", score=0.95, ts="2026-12-20T12:00:30Z")
+    inc_high = _incident("INC-OLDHIGH", f_high, ["S1", "S2"])
+    inc_crit = _incident("INC-OLDCRIT", f_crit, ["S3"])
+    inc_crit.analystDecision = "true_positive"
+    inc_crit.analystNote = "Kritik SSH giris onaylandi"
+    inc_crit.caseStatus = "acknowledged"
+    idx.index_doc(cfg.incidents_index, inc_high.id, inc_high.model_dump())
+    idx.index_doc(cfg.incidents_index, inc_crit.id, inc_crit.model_dump())
+    adapter.sync_grouping_case(inc_high)
+    adapter.sync_grouping_case(inc_crit)
+
+    # Run #1: merges INC-OLDCRIT into INC-OLDHIGH
+    res = run_grouping_to_cases(idx, cfg, grouper_mode="baseline", adapter=adapter)  # type: ignore[arg-type]
+    assert res["incidentCount"] == 1
+    assert res["mergedCount"] == 1
+    assert res["mergeConflicts"] == 0
+
+    surviving = idx.get_doc(cfg.incidents_index, "INC-OLDHIGH")
+    assert surviving is not None
+    s_src = surviving["_source"]
+    assert s_src["severity"] == "critical"
+    assert s_src["mergedInto"] is None
+    assert s_src["mergedFrom"] == ["INC-OLDCRIT"]
+    assert s_src["analystDecision"] == "true_positive"
+    assert "Kritik SSH giris onaylandi" in (s_src["analystNote"] or "")
+    assert s_src["caseStatus"] == "acknowledged"
+    assert s_src["mergeConflictWarning"] is False
+
+    surv_case = adapter.read_finding_case(f_high.sourceIndex, f_high.alertId)
+    assert surv_case is not None
+    assert surv_case["severity"] == "critical"
+    assert surv_case["priority"] == "urgent"
+    assert surv_case["status"] == "acknowledged"
+    assert any("Kritik SSH giris onaylandi" in c["comment"] for c in surv_case["comments"])
+
+    # Absorbed incident is NOT deleted, marked mergedInto, and its case is closed.
+    absorbed = idx.get_doc(cfg.incidents_index, "INC-OLDCRIT")
+    assert absorbed is not None
+    a_src = absorbed["_source"]
+    assert a_src["mergedInto"] == "INC-OLDHIGH"
+    assert a_src["caseStatus"] == "completed"
+    assert a_src["analystDecision"] == "true_positive"
+    assert a_src["analystNote"] == "Kritik SSH giris onaylandi"
+
+    abs_case = adapter.read_finding_case(f_crit.sourceIndex, f_crit.alertId)
+    assert abs_case is not None
+    assert abs_case["status"] == "completed"
+    assert "merged" in abs_case["tags"]
+    assert any("INC-OLDHIGH ile birleştirildi" in c["comment"] for c in abs_case["comments"])
+    surv_comment_cnt = len(surv_case["comments"])
+    abs_comment_cnt = len(abs_case["comments"])
+
+    # Run #2: idempotent — zero duplicate comments and merged incident ignored
+    res2 = run_grouping_to_cases(idx, cfg, grouper_mode="baseline", adapter=adapter)  # type: ignore[arg-type]
+    assert res2["incidentCount"] == 1
+    assert res2["mergedCount"] == 0
+    assert len(adapter.read_finding_case(f_high.sourceIndex, f_high.alertId)["comments"]) == surv_comment_cnt  # type: ignore[index]
+    assert len(adapter.read_finding_case(f_crit.sourceIndex, f_crit.alertId)["comments"]) == abs_comment_cnt  # type: ignore[index]
+
+    # Verify list helper hides merged incidents by default
+    from app import main as app_main
+
+    orig_idx = app_main.indexer
+    try:
+        app_main.indexer = idx  # type: ignore[assignment]
+        visible = [i.id for i in app_main._load_incidents(include_merged=False)]
+        all_ids = [i.id for i in app_main._load_incidents(include_merged=True)]
+        assert visible == ["INC-OLDHIGH"]
+        assert set(all_ids) == {"INC-OLDHIGH", "INC-OLDCRIT"}
+    finally:
+        app_main.indexer = orig_idx
+
+
+def test_merge_refused_on_conflicting_analyst_decisions_with_warning() -> None:
+    cfg = Settings()
+    idx = FakeIndexer()
+    adapter = WazuhAdapter(idx, cfg)  # type: ignore[arg-type]
+
+    for entry in [
+        _wcs_finding("C1", "SSH authentication failure for admin", "high", "2026-12-20T12:10:00Z"),
+        _wcs_finding("C2", "SSH authentication failure for root", "high", "2026-12-20T12:10:10Z"),
+        _wcs_finding("C3", "SSH successful login following multiple failures", "critical", "2026-12-20T12:10:30Z"),
+    ]:
+        idx.docs[(entry[0], entry[1])] = entry[2]
+
+    f_fp = _alert("C1", severity="high", score=0.80, ts="2026-12-20T12:10:00Z")
+    f_tp = _alert("C3", severity="critical", score=0.95, ts="2026-12-20T12:10:30Z")
+    inc_fp = _incident("INC-CONFFP", f_fp, ["C1", "C2"])
+    inc_fp.analystDecision = "false_positive"
+    inc_fp.analystNote = "Test FP"
+    inc_fp.caseStatus = "false_positive"
+    inc_tp = _incident("INC-CONFTP", f_tp, ["C3"])
+    inc_tp.analystDecision = "true_positive"
+    inc_tp.analystNote = "Test TP"
+    inc_tp.caseStatus = "acknowledged"
+    idx.index_doc(cfg.incidents_index, inc_fp.id, inc_fp.model_dump())
+    idx.index_doc(cfg.incidents_index, inc_tp.id, inc_tp.model_dump())
+    adapter.sync_grouping_case(inc_fp)
+    adapter.sync_grouping_case(inc_tp)
+
+    res = run_grouping_to_cases(idx, cfg, grouper_mode="baseline", adapter=adapter)  # type: ignore[arg-type]
+    assert res["mergedCount"] == 0
+    assert res["mergeConflicts"] == 2
+
+    fp_doc = idx.get_doc(cfg.incidents_index, "INC-CONFFP")["_source"]  # type: ignore[index]
+    tp_doc = idx.get_doc(cfg.incidents_index, "INC-CONFTP")["_source"]  # type: ignore[index]
+    assert fp_doc["mergedInto"] is None and tp_doc["mergedInto"] is None
+    assert fp_doc["mergeConflictWarning"] is True and tp_doc["mergeConflictWarning"] is True
+    assert "INC-CONFFP" in fp_doc["mergeConflictReason"] and "INC-CONFTP" in fp_doc["mergeConflictReason"]
+
+    fp_case = adapter.read_finding_case(f_fp.sourceIndex, f_fp.alertId)
+    tp_case = adapter.read_finding_case(f_tp.sourceIndex, f_tp.alertId)
+    assert fp_case is not None and "merge-conflict" in fp_case["tags"]
+    assert tp_case is not None and "merge-conflict" in tp_case["tags"]
+
+
+def test_merge_close_pending_retry_and_reconcile() -> None:
+    cfg = Settings()
+    idx = FakeIndexer()
+    adapter = WazuhAdapter(idx, cfg)  # type: ignore[arg-type]
+
+    for entry in [
+        _wcs_finding("R1", "SSH authentication failure for admin", "high", "2026-12-20T12:20:00Z"),
+        _wcs_finding("R2", "SSH authentication failure for root", "high", "2026-12-20T12:20:10Z"),
+        _wcs_finding("R3", "SSH successful login following multiple failures", "critical", "2026-12-20T12:20:30Z"),
+    ]:
+        idx.docs[(entry[0], entry[1])] = entry[2]
+
+    f_high = _alert("R1", severity="high", score=0.80, ts="2026-12-20T12:20:00Z")
+    f_crit = _alert("R3", severity="critical", score=0.95, ts="2026-12-20T12:20:30Z")
+    inc_high = _incident("INC-RECMAIN", f_high, ["R1", "R2"])
+    inc_crit = _incident("INC-RECOLD", f_crit, ["R3"])
+    idx.index_doc(cfg.incidents_index, inc_high.id, inc_high.model_dump())
+    idx.index_doc(cfg.incidents_index, inc_crit.id, inc_crit.model_dump())
+
+    # Simulate outage during merge close
+    idx.fail_case_update = True
+    res = run_grouping_to_cases(idx, cfg, grouper_mode="baseline", adapter=adapter)  # type: ignore[arg-type]
+    assert res["mergedCount"] == 1
+    old_doc = idx.get_doc(cfg.incidents_index, "INC-RECOLD")["_source"]  # type: ignore[index]
+    assert old_doc["mergedInto"] == "INC-RECMAIN"
+    assert old_doc["caseSyncStatus"] == "pending_retry"
+
+    # Recover and reconcile both surviving and merged incident
+    idx.fail_case_update = False
+    rec = adapter.reconcile_pending_cases()
+    assert rec["checked"] == 2
+    assert rec["reconciled"] == 2
+    assert rec["stillPending"] == 0
+
+    old_after = idx.get_doc(cfg.incidents_index, "INC-RECOLD")["_source"]  # type: ignore[index]
+    assert old_after["caseSyncStatus"] == "synced"
+    old_case = adapter.read_finding_case(f_crit.sourceIndex, f_crit.alertId)
+    assert old_case is not None
+    assert old_case["status"] == "completed"
+    assert any("INC-RECMAIN ile birleştirildi" in c["comment"] for c in old_case["comments"])

@@ -237,6 +237,13 @@ class WazuhAdapter:
                 )
 
             if not existing_case:
+                init_comments = _capped_comments([], "soc-ai-grouper", summary_comment, now)
+                if incident.analystDecision != "pending" and incident.analystNote:
+                    carried = (
+                        f"[{incident.id}] Birlesen analist karari ({incident.analystDecision}): "
+                        f"{incident.analystNote}"
+                    )[:350]
+                    init_comments = _capped_comments(init_comments, "analyst", carried, now)
                 case_obj: dict[str, Any] = {
                     "title": f"[{incident.id}] {incident.title}",
                     "description": summary_comment[:300],
@@ -249,7 +256,7 @@ class WazuhAdapter:
                     "user": {"name": "soc-ai-grouper"},
                     "created_at": now,
                     "updated_at": now,
-                    "comments": _capped_comments([], "soc-ai-grouper", summary_comment, now),
+                    "comments": init_comments,
                 }
             else:
                 existing_comments = list(existing_case.get("comments") or [])
@@ -260,10 +267,25 @@ class WazuhAdapter:
                 if incident.mixedClusterWarning and "mixed-cluster" not in desired_tags:
                     desired_tags.append("mixed-cluster")
 
+                desired_priority = _severity_to_priority(incident.severity)
                 latest_auto = self._latest_auto_comment(existing_comments, AUTO_AUTHORS)
                 comment_unchanged = latest_auto == summary_comment
+                note_missing = bool(
+                    incident.analystDecision != "pending"
+                    and incident.analystNote
+                    and not any(
+                        incident.analystNote in str(c.get("comment") or "")
+                        for c in existing_comments
+                    )
+                )
+                severity_unchanged = (
+                    existing_case.get("severity") == incident.severity
+                    and existing_case.get("priority") == desired_priority
+                )
                 if (
                     comment_unchanged
+                    and not note_missing
+                    and severity_unchanged
                     and existing_case.get("status") == wazuh_status
                     and existing_tags == desired_tags
                 ):
@@ -271,13 +293,147 @@ class WazuhAdapter:
 
                 case_obj = dict(existing_case)
                 case_obj["status"] = wazuh_status
+                case_obj["severity"] = incident.severity
+                case_obj["priority"] = desired_priority
                 case_obj["updated_at"] = now
                 case_obj["tags"] = desired_tags
+                updated_comments = existing_comments
                 if not comment_unchanged:
-                    case_obj["comments"] = _capped_comments(
-                        existing_comments, "soc-ai-grouper", summary_comment, now
+                    updated_comments = _capped_comments(
+                        updated_comments, "soc-ai-grouper", summary_comment, now
                     )
+                if note_missing and incident.analystNote:
+                    carried = (
+                        f"[{incident.id}] Birlesen analist karari ({incident.analystDecision}): "
+                        f"{incident.analystNote}"
+                    )[:350]
+                    updated_comments = _capped_comments(
+                        updated_comments, "analyst", carried, now
+                    )
+                case_obj["comments"] = updated_comments
 
+            self.indexer.update_finding_case(
+                incident.anchorFindingIndex, incident.anchorFindingId, case_obj
+            )
+            return "synced", None
+        except Exception as exc:
+            return "pending_retry", str(exc)
+
+    def close_merged_case(
+        self,
+        old_incident: Incident,
+        target_incident_id: str,
+    ) -> tuple[SyncStatus, str | None]:
+        """
+        Idempotently closes an absorbed incident's Wazuh case with a merge comment,
+        preserving all prior analyst comments and never overwriting another incident's case.
+        """
+        try:
+            existing_case = self.read_finding_case(
+                old_incident.anchorFindingIndex, old_incident.anchorFindingId
+            )
+            owner = _extract_owning_incident_id(existing_case)
+            if owner is not None and owner != old_incident.id:
+                return (
+                    "conflict_skipped",
+                    f"Anchor {old_incident.anchorFindingId} is owned by {owner}; refusing merge close.",
+                )
+            now = utc_now_iso()
+            close_comment = f"[{old_incident.id}] {target_incident_id} ile birleştirildi."
+            existing_comments = list((existing_case or {}).get("comments") or [])
+            existing_tags = list((existing_case or {}).get("tags") or [])
+            desired_tags = list(
+                dict.fromkeys(existing_tags + [old_incident.id, "soc-ai", "merged"])
+            )
+            already_commented = any(
+                close_comment in str(c.get("comment") or "") for c in existing_comments
+            )
+            if (
+                existing_case
+                and existing_case.get("status") == "completed"
+                and existing_tags == desired_tags
+                and already_commented
+            ):
+                return "synced", None
+
+            if not existing_case:
+                case_obj: dict[str, Any] = {
+                    "title": f"[{old_incident.id}] {old_incident.title}",
+                    "description": old_incident.summary[:300],
+                    "status": "completed",
+                    "severity": old_incident.severity,
+                    "priority": _severity_to_priority(old_incident.severity),
+                    "tlp": "TLP:AMBER",
+                    "tags": desired_tags,
+                    "user": {"name": "soc-ai-grouper"},
+                    "created_at": now,
+                    "updated_at": now,
+                    "comments": _capped_comments([], "soc-ai-grouper", close_comment, now),
+                }
+            else:
+                case_obj = dict(existing_case)
+                case_obj["status"] = "completed"
+                case_obj["updated_at"] = now
+                case_obj["tags"] = desired_tags
+                if not already_commented:
+                    case_obj["comments"] = _capped_comments(
+                        existing_comments, "soc-ai-grouper", close_comment, now
+                    )
+            self.indexer.update_finding_case(
+                old_incident.anchorFindingIndex, old_incident.anchorFindingId, case_obj
+            )
+            return "synced", None
+        except Exception as exc:
+            return "pending_retry", str(exc)
+
+    def sync_merge_conflict_warning(
+        self,
+        incident: Incident,
+    ) -> tuple[SyncStatus, str | None]:
+        """Idempotently records a merge-conflict warning on an incident's Wazuh case."""
+        if not incident.mergeConflictReason:
+            return "synced", None
+        try:
+            existing_case = self.read_finding_case(
+                incident.anchorFindingIndex, incident.anchorFindingId
+            )
+            owner = _extract_owning_incident_id(existing_case)
+            if owner is not None and owner != incident.id:
+                return (
+                    "conflict_skipped",
+                    f"Anchor {incident.anchorFindingId} is owned by {owner}; refusing warning write.",
+                )
+            now = utc_now_iso()
+            warn_comment = f"[{incident.id}] UYARI: {incident.mergeConflictReason}"[:350]
+            existing_comments = list((existing_case or {}).get("comments") or [])
+            existing_tags = list((existing_case or {}).get("tags") or [])
+            desired_tags = list(
+                dict.fromkeys(existing_tags + [incident.id, "soc-ai", "merge-conflict"])
+            )
+            already_warned = any(
+                warn_comment in str(c.get("comment") or "") for c in existing_comments
+            )
+            if existing_case and already_warned and existing_tags == desired_tags:
+                return "synced", None
+
+            case_obj = dict(existing_case or {})
+            case_obj.setdefault("title", f"[{incident.id}] {incident.title}")
+            case_obj.setdefault("description", incident.summary[:300])
+            case_obj.setdefault(
+                "status",
+                "completed" if incident.caseStatus == "false_positive" else incident.caseStatus,
+            )
+            case_obj.setdefault("severity", incident.severity)
+            case_obj.setdefault("priority", _severity_to_priority(incident.severity))
+            case_obj.setdefault("tlp", "TLP:AMBER")
+            case_obj.setdefault("user", {"name": "soc-ai-grouper"})
+            case_obj.setdefault("created_at", now)
+            case_obj["updated_at"] = now
+            case_obj["tags"] = desired_tags
+            if not already_warned:
+                case_obj["comments"] = _capped_comments(
+                    existing_comments, "soc-ai-grouper", warn_comment, now
+                )
             self.indexer.update_finding_case(
                 incident.anchorFindingIndex, incident.anchorFindingId, case_obj
             )
@@ -429,7 +585,11 @@ class WazuhAdapter:
         for h in hits:
             inc = Incident.model_validate(h["_source"])
             verified_cnt = sum(1 for e in inc.evidence if e.verified)
-            if inc.analystDecision != "pending":
+            if inc.mergedInto:
+                status, err = self.close_merged_case(inc, inc.mergedInto)
+            elif inc.mergeConflictWarning and inc.mergeConflictReason:
+                status, err = self.sync_merge_conflict_warning(inc)
+            elif inc.analystDecision != "pending":
                 w_status = (
                     "acknowledged"
                     if inc.analystDecision == "true_positive"

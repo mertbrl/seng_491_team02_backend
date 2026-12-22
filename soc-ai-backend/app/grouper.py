@@ -39,6 +39,49 @@ def _deterministic_incident_id(host: str, source_ip: str, extra: str = "") -> st
     return f"INC-{digest}"
 
 
+def find_overlapping_incidents(
+    member_finding_ids: list[str],
+    existing_incidents: list[dict[str, Any]],
+    jaccard_threshold: float = 0.50,
+    claimed_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Returns all non-merged, unclaimed existing incidents overlapping `member_finding_ids`
+    via Jaccard >= threshold, anchor hit, OR containment >= 0.50 (of the old incident).
+    Sorted deterministically by highest (score, jaccard), then lexicographically smallest id.
+    """
+    if not existing_incidents:
+        return []
+    new_set = set(member_finding_ids)
+    matches: list[tuple[float, float, str, dict[str, Any]]] = []
+
+    for inc in existing_incidents:
+        if inc.get("mergedInto"):
+            continue
+        inc_id = str(inc.get("id") or "")
+        if not inc_id or (claimed_ids and inc_id in claimed_ids):
+            continue
+        old_members = set(inc.get("memberFindingIds") or [])
+        old_anchor = str(inc.get("anchorFindingId") or "")
+        anchor_hit = bool(old_anchor and old_anchor in new_set)
+
+        if old_members:
+            inter_len = len(new_set & old_members)
+            union_len = len(new_set | old_members)
+            jaccard = inter_len / union_len if union_len > 0 else 0.0
+            containment = inter_len / len(old_members)
+        else:
+            jaccard = 0.0
+            containment = 0.0
+
+        if jaccard >= jaccard_threshold or anchor_hit or containment >= 0.50:
+            score = jaccard + (0.25 if anchor_hit else 0.0)
+            matches.append((score, jaccard, inc_id, inc))
+
+    matches.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    return [item[3] for item in matches]
+
+
 def resolve_stable_incident_id(
     member_finding_ids: list[str],
     default_id: str,
@@ -49,6 +92,7 @@ def resolve_stable_incident_id(
     """
     Preserves incident ID across re-grouping when Jaccard overlap >= jaccard_threshold
     OR when the new group contains an existing incident's anchorFindingId.
+    Skips already-merged incidents (`mergedInto` set).
     Prevents analyst decision/case continuity loss when new alerts arrive or models update.
     """
     if not existing_incidents:
@@ -59,6 +103,8 @@ def resolve_stable_incident_id(
     best_jaccard = -1.0
 
     for inc in existing_incidents:
+        if inc.get("mergedInto"):
+            continue
         inc_id = str(inc.get("id") or "")
         if not inc_id or (claimed_ids and inc_id in claimed_ids):
             continue
