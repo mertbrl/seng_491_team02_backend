@@ -4,6 +4,7 @@ import httpx
 
 from .config import Settings
 from .indexer_client import utc_now_iso
+from .llm_client import OpenAICompatibleLLMClient
 from .models import ChatMessage, ChatResponse, Incident
 
 
@@ -144,14 +145,47 @@ def _evidence_grounded_reply(incident: Incident, message: str) -> str:
     )
 
 
+def _try_openai_llm_chat(
+    cfg: Settings,
+    incident: Incident,
+    message: str,
+    history: list[ChatMessage],
+) -> str | None:
+    if not cfg.llm_base_url:
+        return None
+    client = OpenAICompatibleLLMClient(
+        base_url=cfg.llm_base_url,
+        api_key=cfg.llm_api_key,
+        model=cfg.llm_model,
+        timeout_sec=cfg.llm_timeout_sec,
+    )
+    messages = [{"role": "system", "content": _build_system_prompt(incident)}]
+    for h in history[-8:]:
+        messages.append({"role": h.role, "content": h.content})
+    messages.append({"role": "user", "content": message})
+    try:
+        resp = client.chat(messages=messages, tools=None, temperature=0.2, max_tokens=700)
+        return resp.content.strip() or None
+    except Exception:
+        return None
+
+
 def answer_incident_chat(
     cfg: Settings,
     incident: Incident,
     message: str,
     history: list[ChatMessage],
 ) -> ChatResponse:
-    ollama_reply = _try_ollama_chat(cfg, incident, message, history)
     cited = [e.docId for e in incident.evidence]
+    llm_reply = _try_openai_llm_chat(cfg, incident, message, history)
+    if llm_reply:
+        return ChatResponse(
+            reply=llm_reply,
+            citedDocIds=cited,
+            mode="llm",
+            timestamp=utc_now_iso(),
+        )
+    ollama_reply = _try_ollama_chat(cfg, incident, message, history)
     if ollama_reply:
         return ChatResponse(
             reply=ollama_reply,

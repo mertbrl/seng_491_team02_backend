@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any, Literal
 
 from .config import Settings
@@ -120,6 +121,103 @@ class WazuhAdapter:
             size=size,
             sort=[{"@timestamp": "desc"}],
         )
+
+    def fetch_findings_by_ids(
+        self, doc_ids: list[str], size: int = 100
+    ) -> list[dict[str, Any]]:
+        if not doc_ids:
+            return []
+        return self.indexer.search(
+            self.cfg.findings_pattern,
+            {"ids": {"values": doc_ids[:size]}},
+            size=size,
+            sort=[{"@timestamp": "asc"}],
+        )
+
+    def fetch_host_timeline(
+        self,
+        host: str,
+        start_ts: str | None = None,
+        end_ts: str | None = None,
+        size: int = 40,
+    ) -> list[dict[str, Any]]:
+        """Fetches chronological events & findings for `host` (including out-of-cluster neighbors)."""
+        must: list[dict[str, Any]] = [{"term": {"wazuh.agent.name": host}}]
+        if start_ts or end_ts:
+            ts_range: dict[str, str] = {}
+            if start_ts:
+                ts_range["gte"] = start_ts
+            if end_ts:
+                ts_range["lte"] = end_ts
+            must.append({"range": {"@timestamp": ts_range}})
+        query = {"bool": {"must": must}}
+        seen: set[tuple[str, str]] = set()
+        merged: list[dict[str, Any]] = []
+        for pattern in (self.cfg.events_pattern, self.cfg.findings_pattern):
+            try:
+                hits = self.indexer.search(
+                    pattern,
+                    query,
+                    size=size,
+                    sort=[{"@timestamp": "asc"}],
+                )
+            except Exception:
+                hits = []
+            for h in hits:
+                key = (str(h.get("_index") or ""), str(h.get("_id") or ""))
+                if key in seen:
+                    continue
+                seen.add(key)
+                merged.append(h)
+        merged.sort(
+            key=lambda h: str(((h.get("_source") or {}).get("@timestamp")) or "")
+        )
+        return merged[:size]
+
+    def count_similar_past_events(
+        self,
+        source_ip: str,
+        host: str,
+        before_ts: str,
+        lookback_days: int = 30,
+    ) -> dict[str, Any]:
+        """Counts recurring historical events from `source_ip` on `host` prior to `before_ts - 1h`."""
+        try:
+            ref_dt = dt.datetime.fromisoformat(before_ts.replace("Z", "+00:00"))
+        except ValueError:
+            ref_dt = dt.datetime.now(dt.timezone.utc)
+        cutoff_hi = ref_dt - dt.timedelta(hours=1)
+        cutoff_lo = ref_dt - dt.timedelta(days=max(1, lookback_days))
+
+        hits = self.fetch_events_by_ip(source_ip, size=100)
+        matches: list[dict[str, Any]] = []
+        for h in hits:
+            src = h.get("_source") or {}
+            ag_name = str(((src.get("wazuh") or {}).get("agent") or {}).get("name") or "")
+            if host and ag_name and ag_name != host:
+                continue
+            ts_str = str(src.get("@timestamp") or "")
+            try:
+                ev_dt = dt.datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if cutoff_lo <= ev_dt <= cutoff_hi:
+                ev = src.get("event") or {}
+                matches.append(
+                    {
+                        "sourceIndex": str(h.get("_index") or ""),
+                        "docId": str(h.get("_id") or ""),
+                        "timestamp": ts_str,
+                        "original": str(ev.get("original") or "")[:180],
+                    }
+                )
+        return {
+            "sourceIp": source_ip,
+            "host": host,
+            "lookbackDays": lookback_days,
+            "historicalCount": len(matches),
+            "samples": matches[:8],
+        }
 
     def verify_document(self, index_name: str, doc_id: str) -> dict[str, Any] | None:
         return self.indexer.get_doc(index_name, doc_id)

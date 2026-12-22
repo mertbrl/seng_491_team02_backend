@@ -124,5 +124,5 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     reply: str
     citedDocIds: list[str] = Field(default_factory=list)
-    mode: Literal["ollama", "evidence_assistant"]
+    mode: Literal["llm", "ollama", "evidence_assistant"]
     timestamp: str

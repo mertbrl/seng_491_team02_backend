@@ -5,6 +5,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 
+from .agent_investigator import investigate_incident_agentic
 from .case_opener import run_grouping_to_cases
 from .chat_service import answer_incident_chat
 from .config import settings
@@ -88,6 +89,8 @@ def health() -> dict[str, Any]:
             "eventsCount": events_count,
             "incidentsCount": incidents_count,
             "ollamaConfigured": bool(settings.ollama_base_url),
+            "llmConfigured": bool(settings.llm_base_url),
+            "llmModel": settings.llm_model if settings.llm_base_url else None,
             "grouperMode": settings.grouper_mode if ab.loaded else "baseline",
             "alertbertLoaded": ab.loaded,
             "alertbertVocabSize": len(ab.vocab) if ab.vocab else 0,
@@ -153,6 +156,19 @@ def get_incident_alerts(incident_id: str) -> dict[str, Any]:
         "total": len(alerts),
         "alerts": alerts,
     }
+
+
+@app.post("/api/incidents/{incident_id}/investigate")
+def investigate_incident(incident_id: str) -> dict[str, Any]:
+    try:
+        return investigate_incident_agentic(
+            incident_id=incident_id,
+            indexer=indexer,
+            cfg=settings,
+            adapter=wazuh_adapter,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Incident not found: {incident_id}") from exc
 
 
 @app.post("/api/incidents/{incident_id}/chat")

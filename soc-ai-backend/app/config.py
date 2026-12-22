@@ -38,6 +38,16 @@ class Settings:
         self.ollama_base_url: str | None = (
             os.getenv("OLLAMA_BASE_URL", "").strip() or None
         )
+        self.llm_base_url: str | None = (
+            os.getenv("LLM_BASE_URL", "").strip().rstrip("/")
+            or (f"{self.ollama_base_url.rstrip('/')}/v1" if self.ollama_base_url else None)
+        )
+        self.llm_api_key: str | None = os.getenv("LLM_API_KEY", "").strip() or None
+        self.llm_model: str = os.getenv(
+            "LLM_MODEL", "deepseek-ai/DeepSeek-V4-Flash"
+        ).strip()
+        self.llm_timeout_sec: float = float(os.getenv("LLM_TIMEOUT_SEC", "45"))
+        self.agent_max_steps: int = int(os.getenv("AGENT_MAX_STEPS", "5"))
         self.findings_pattern: str = os.getenv(
             "WAZUH_FINDINGS_PATTERN", "wazuh-findings-v5-*"
         )
