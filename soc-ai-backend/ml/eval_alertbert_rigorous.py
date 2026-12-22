@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import concurrent.futures
+import argparse
 import csv
 import datetime as dt
 import json
 import math
-import os
 import random
 import sys
 import time
@@ -17,6 +16,7 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn as nn
+from scipy.stats import wilcoxon
 from sklearn.metrics import (
     completeness_score,
     homogeneity_score,
@@ -30,7 +30,6 @@ if str(ROOT) not in sys.path:
 
 from app.alertbert_model import (
     MASK_TOKEN,
-    PAD_TOKEN,
     UNK_TOKEN,
     AlertBERTModel,
     AlertVocabulary,
@@ -75,6 +74,7 @@ EPOCHS = 10
 BATCH_SIZE = 24
 EVAL_SEED = 2026
 BOOTSTRAP_RESAMPLES = 10000
+HIST_WINDOW_RADIUS = 5  # Local context [i-5 .. i+5] for non-neural M5 baseline
 
 
 @dataclass
@@ -84,6 +84,30 @@ class EventItem:
     host: str
     phase: str
     raw_phase: str
+
+
+def extract_aitads_host(rec: dict[str, Any]) -> str:
+    """
+    Extracts true originating host from AIT-ADS records.
+    Root cause for prior M1==M2: rec['agent']['name'] is constant ('wazuh-client')
+    across all 8 AIT-ADS scenarios. True host resides in predecoder.hostname with
+    location-based fallback for records lacking predecoder.
+    """
+    pre = str((rec.get("predecoder") or {}).get("hostname") or "").strip().lower()
+    if pre:
+        return pre
+    loc = str(rec.get("location") or "").lower()
+    if "intranet" in loc:
+        return "intranet-server"
+    if "suricata" in loc:
+        return "suricata-sensor"
+    if "apache" in loc or "nginx" in loc:
+        return "webserver"
+    if "named" in loc or "bind" in loc:
+        return "dns-server"
+    if "audit" in loc:
+        return "audit-host"
+    return "unknown"
 
 
 def _parse_ts(ts_val: Any) -> float | None:
@@ -133,10 +157,12 @@ def load_scenario_events(
     scenario: str,
     intervals: list[tuple[float, float, str]],
     max_events: int = MAX_EVENTS_PER_SCENARIO,
-) -> list[EventItem]:
+) -> tuple[list[EventItem], dict[str, Any]]:
     path = raw_dir / f"{scenario}_wazuh.json"
     items: list[EventItem] = []
     burst_counts: Counter[tuple[int, str, str]] = Counter()
+    agent_names: Counter[str] = Counter()
+    derived_hosts: Counter[str] = Counter()
     skipped_fast = 0
     total_seen = 0
 
@@ -159,11 +185,13 @@ def load_scenario_events(
             if ts is None:
                 continue
             token = map_aitads_record_to_token(rec)
-            host = str((rec.get("agent") or {}).get("name") or "unknown")
+            agent_names[str((rec.get("agent") or {}).get("name") or "MISSING")] += 1
+            host = extract_aitads_host(rec)
             sec_bucket = (int(ts), token, host)
             if burst_counts[sec_bucket] >= BURST_CAP_PER_SEC:
                 continue
             burst_counts[sec_bucket] += 1
+            derived_hosts[host] += 1
 
             raw_phase = _assign_phase(ts, intervals)
             items.append(
@@ -189,11 +217,18 @@ def load_scenario_events(
             benign = [benign[int(i * step)] for i in range(keep_benign)]
         items = sorted(attacks + benign, key=lambda e: e.ts)
 
+    host_stats = {
+        "raw_agent_name_values": dict(agent_names),
+        "derived_unique_hosts": len(derived_hosts),
+        "top_derived_hosts": dict(derived_hosts.most_common(6)),
+    }
     print(
         f"  [{scenario:15s}] seen={total_seen:7d} skip_fast={skipped_fast:6d} "
-        f"kept={len(items):5d} attack={sum(1 for e in items if e.raw_phase != 'benign'):4d}"
+        f"kept={len(items):5d} atk={sum(1 for e in items if e.raw_phase != 'benign'):4d} "
+        f"agent_names={len(agent_names)} derived_hosts={len(derived_hosts)}",
+        flush=True,
     )
-    return items
+    return items, host_stats
 
 
 def build_sequences(events: list[EventItem], seq_len: int = SEQ_LEN, stride: int = 64) -> list[list[EventItem]]:
@@ -227,20 +262,13 @@ def _build_eval_window_natural(
 
 def _build_hard_simultaneous_window(
     events: list[EventItem], rng: random.Random, attack_k: int = 35, noise_k: int = 100
-) -> list[EventItem] | None:
-    """
-    Pre-registered Hard Benchmark B:
-    - Top 2 distinct non-benign attack phases inside test_scen (up to attack_k each)
-    - Shifted into the EXACT same 180s window
-    - ALL alerts forced to host="shared-host" (zero host shortcut!)
-    - Benign noise prioritizes HARD_NOISE_TOKENS (security-adjacent benign alerts) first
-    """
+) -> tuple[list[EventItem] | None, dict[str, Any]]:
     by_p: dict[str, list[EventItem]] = {}
     for e in events:
         if e.raw_phase != "benign":
             by_p.setdefault(e.raw_phase, []).append(e)
     if len(by_p) < 2:
-        return None
+        return None, {}
 
     top2 = sorted(by_p.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:2]
     base_ts = 1_700_000_000.0
@@ -267,12 +295,12 @@ def _build_hard_simultaneous_window(
     other_benign = [e for e in benign_all if e.token not in HARD_NOISE_TOKENS]
 
     chosen_noise: list[EventItem] = []
-    if hard_benign:
-        take_h = min(noise_k, len(hard_benign))
+    take_h = min(noise_k, len(hard_benign))
+    if take_h > 0:
         chosen_noise.extend(rng.sample(hard_benign, take_h))
     rem = noise_k - len(chosen_noise)
-    if rem > 0 and other_benign:
-        take_o = min(rem, len(other_benign))
+    take_o = min(rem, len(other_benign))
+    if take_o > 0:
         chosen_noise.extend(rng.sample(other_benign, take_o))
 
     for e in chosen_noise:
@@ -287,13 +315,19 @@ def _build_hard_simultaneous_window(
         )
 
     combined.sort(key=lambda e: e.ts)
-    return combined
+    meta = {
+        "attack_phases": [p for p, _ in top2],
+        "n_attack_alerts": len(combined) - len(chosen_noise),
+        "n_noise_alerts": len(chosen_noise),
+        "n_hard_security_adjacent_noise": take_h,
+        "noise_ratio": round(len(chosen_noise) / max(1, len(combined)), 3),
+    }
+    return combined, meta
 
 
 def cluster_host_time_delta(
     timestamps: np.ndarray, hosts: list[str], delta_threshold_sec: float
 ) -> np.ndarray:
-    """Deterministic Host + Time-Delta baseline."""
     n = len(timestamps)
     if n == 0:
         return np.array([], dtype=np.int32)
@@ -311,6 +345,33 @@ def cluster_host_time_delta(
             labels[idxs[j]] = cid
         cid += 1
     return labels
+
+
+def compute_token_histogram_embeddings(
+    events: list[EventItem], vocab: AlertVocabulary, radius: int = HIST_WINDOW_RADIUS
+) -> np.ndarray:
+    """
+    M5 non-neural content baseline:
+    L2-normalized bag-of-tokens histogram over local window [i-radius .. i+radius].
+    Uses zero neural weights.
+    """
+    n = len(events)
+    v = len(vocab)
+    if n == 0:
+        return np.zeros((0, v), dtype=np.float32)
+    ids = [vocab.encode(e.token) for e in events]
+    mat = np.zeros((n, v), dtype=np.float32)
+    for i in range(n):
+        lo = max(0, i - radius)
+        hi = min(n, i + radius + 1)
+        for j in range(lo, hi):
+            mat[i, ids[j]] += 1.0
+        # Slight extra weight on the alert's own token
+        mat[i, ids[i]] += 1.0
+        norm = float(np.linalg.norm(mat[i]))
+        if norm > 0:
+            mat[i] /= norm
+    return mat
 
 
 def _compute_metrics(
@@ -345,7 +406,11 @@ def _compute_metrics(
     atk_clusters = 0
     contam_clusters = 0
     for cid in cluster_ids:
-        distinct = {labels_true[i] for i in np.where(labels_pred == cid)[0] if labels_true[i] != "benign"}
+        distinct = {
+            labels_true[i]
+            for i in np.where(labels_pred == cid)[0]
+            if labels_true[i] != "benign"
+        }
         if distinct:
             atk_clusters += 1
             if len(distinct) >= 2:
@@ -424,27 +489,15 @@ def _encode_events(
     return np.vstack(parts)
 
 
-def _run_neural_fold_seed(args: tuple[Any, ...]) -> dict[str, Any]:
-    (
-        test_scen,
-        seed,
-        train_seqs,
-        val_window,
-        test_win_a,
-        test_win_b,
-        vocab_tokens,
-        vocab_counts,
-    ) = args
-    torch.set_num_threads(2)
-    t0 = time.time()
+def _train_model(
+    train_seqs: list[list[EventItem]],
+    vocab: AlertVocabulary,
+    seed: int,
+    use_rope: bool,
+) -> AlertBERTModel:
     rng = random.Random(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-
-    vocab = AlertVocabulary(min_freq=10)
-    vocab.itos = list(vocab_tokens)
-    vocab.stoi = {t: i for i, t in enumerate(vocab.itos)}
-    vocab.counter = Counter(vocab_counts)
 
     model = AlertBERTModel(
         vocab_size=len(vocab),
@@ -454,6 +507,7 @@ def _run_neural_fold_seed(args: tuple[Any, ...]) -> dict[str, Any]:
         ff_mult=4,
         max_host_buckets=64,
         dropout=0.1,
+        use_rope=use_rope,
     )
     criterion = nn.CrossEntropyLoss(weight=vocab.get_class_weights(temperature=0.45), ignore_index=-100)
     optimizer = torch.optim.AdamW(model.parameters(), lr=4e-3, weight_decay=0.02)
@@ -475,105 +529,162 @@ def _run_neural_fold_seed(args: tuple[Any, ...]) -> dict[str, Any]:
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
             scheduler.step()
+    model.eval()
+    return model
 
-    def _eval_variant(use_host: bool, w_emb: float, w_time: float, w_host: float) -> dict[str, Any]:
-        # Calibrate strictly on train-only val_window
-        v_labels = [e.phase for e in val_window]
-        v_ts = np.array([e.ts for e in val_window], dtype=np.float64)
-        v_hosts = [e.host for e in val_window]
-        v_embs = _encode_events(model, vocab, val_window, use_host=use_host)
-        v_dist = compute_alertbert_distance_matrix(v_embs, v_ts, v_hosts, w_emb=w_emb, w_time=w_time, w_host=w_host)
-        v_sim = 1.0 - v_dist
 
-        best_thr = 0.15
-        best_sc = -1.0
+def _eval_embeddings_with_sweep(
+    val_embs: np.ndarray,
+    val_window: list[EventItem],
+    win_a_embs: np.ndarray,
+    test_win_a: list[EventItem],
+    win_b_embs: np.ndarray | None,
+    test_win_b: list[EventItem] | None,
+    w_emb: float,
+    w_time: float,
+    w_host: float,
+) -> dict[str, Any]:
+    # Strictly calibrate on train-only val_window
+    v_labels = [e.phase for e in val_window]
+    v_ts = np.array([e.ts for e in val_window], dtype=np.float64)
+    v_hosts = [e.host for e in val_window]
+    v_dist = compute_alertbert_distance_matrix(val_embs, v_ts, v_hosts, w_emb=w_emb, w_time=w_time, w_host=w_host)
+    v_sim = 1.0 - v_dist
+
+    best_thr = 0.15
+    best_sc = -1.0
+    for thr in ALERTBERT_THR_GRID:
+        preds = cluster_alert_embeddings(
+            val_embs, v_ts, v_hosts, distance_threshold=thr, w_emb=w_emb, w_time=w_time, w_host=w_host
+        )
+        sc = _combo_score(_compute_metrics(v_labels, preds, v_sim))
+        if sc > best_sc:
+            best_sc = sc
+            best_thr = thr
+
+    def _run_sweep(win: list[EventItem], embs: np.ndarray) -> tuple[dict[str, float], dict[str, dict[str, float]]]:
+        labels = [e.phase for e in win]
+        ts = np.array([e.ts for e in win], dtype=np.float64)
+        hosts = [e.host for e in win]
+        dist = compute_alertbert_distance_matrix(embs, ts, hosts, w_emb=w_emb, w_time=w_time, w_host=w_host)
+        sim = 1.0 - dist
+        sweep: dict[str, dict[str, float]] = {}
         for thr in ALERTBERT_THR_GRID:
             preds = cluster_alert_embeddings(
-                v_embs, v_ts, v_hosts, distance_threshold=thr, w_emb=w_emb, w_time=w_time, w_host=w_host
+                embs, ts, hosts, distance_threshold=thr, w_emb=w_emb, w_time=w_time, w_host=w_host
             )
-            sc = _combo_score(_compute_metrics(v_labels, preds, v_sim))
-            if sc > best_sc:
-                best_sc = sc
-                best_thr = thr
+            sweep[f"{thr:.2f}"] = _compute_metrics(labels, preds, sim)
+        return sweep[f"{best_thr:.2f}"], sweep
 
-        # Evaluate Benchmark A
-        a_labels = [e.phase for e in test_win_a]
-        a_ts = np.array([e.ts for e in test_win_a], dtype=np.float64)
-        a_hosts = [e.host for e in test_win_a]
-        a_embs = _encode_events(model, vocab, test_win_a, use_host=use_host)
-        a_dist = compute_alertbert_distance_matrix(a_embs, a_ts, a_hosts, w_emb=w_emb, w_time=w_time, w_host=w_host)
-        a_preds = cluster_alert_embeddings(
-            a_embs, a_ts, a_hosts, distance_threshold=best_thr, w_emb=w_emb, w_time=w_time, w_host=w_host
-        )
-        res_a = _compute_metrics(a_labels, a_preds, 1.0 - a_dist)
+    res_a, sweep_a = _run_sweep(test_win_a, win_a_embs)
+    res_b, sweep_b = (None, {})
+    if test_win_b is not None and win_b_embs is not None:
+        res_b, sweep_b = _run_sweep(test_win_b, win_b_embs)
 
-        # Evaluate Benchmark B (same shared-host!)
-        res_b = None
-        if test_win_b is not None:
-            b_labels = [e.phase for e in test_win_b]
-            b_ts = np.array([e.ts for e in test_win_b], dtype=np.float64)
-            b_hosts = [e.host for e in test_win_b]
-            b_embs = _encode_events(model, vocab, test_win_b, use_host=use_host)
-            b_dist = compute_alertbert_distance_matrix(b_embs, b_ts, b_hosts, w_emb=w_emb, w_time=w_time, w_host=w_host)
-            b_preds = cluster_alert_embeddings(
-                b_embs, b_ts, b_hosts, distance_threshold=best_thr, w_emb=w_emb, w_time=w_time, w_host=w_host
-            )
-            res_b = _compute_metrics(b_labels, b_preds, 1.0 - b_dist)
-
-        return {"threshold": best_thr, "bench_a": res_a, "bench_b": res_b}
-
-    m3 = _eval_variant(use_host=False, w_emb=0.80, w_time=0.20, w_host=0.0)
-    m4 = _eval_variant(use_host=True, w_emb=0.72, w_time=0.16, w_host=0.12)
     return {
-        "test_scen": test_scen,
-        "seed": seed,
-        "seconds": round(time.time() - t0, 2),
-        "m3_no_host": m3,
-        "m4_full": m4,
+        "threshold": best_thr,
+        "bench_a": res_a,
+        "bench_b": res_b,
+        "sweep_a": sweep_a,
+        "sweep_b": sweep_b,
     }
 
 
-def _bootstrap_ci(deltas: list[float], n_resamples: int = BOOTSTRAP_RESAMPLES, seed: int = 7) -> dict[str, float]:
+def _bootstrap_ci(deltas: list[float], n_resamples: int = BOOTSTRAP_RESAMPLES, seed: int = 7) -> dict[str, Any]:
     arr = np.asarray(deltas, dtype=np.float64)
     if len(arr) == 0:
-        return {"mean": 0.0, "ci_low": 0.0, "ci_high": 0.0}
+        return {"mean": 0.0, "std": 0.0, "ci95_low": 0.0, "ci95_high": 0.0, "wilcoxon_p": 1.0, "wins": 0, "n": 0}
     rng = np.random.default_rng(seed)
     means = rng.choice(arr, size=(n_resamples, len(arr)), replace=True).mean(axis=1)
+    wins = int(np.sum(arr > 1e-9))
+    losses = int(np.sum(arr < -1e-9))
+    try:
+        if np.all(np.abs(arr) < 1e-12):
+            p_val = 1.0
+        else:
+            p_val = float(wilcoxon(arr, zero_method="wilcox", alternative="two-sided").pvalue)
+    except Exception:
+        p_val = 1.0
     return {
         "mean": round(float(arr.mean()), 4),
         "std": round(float(arr.std(ddof=1)) if len(arr) > 1 else 0.0, 4),
         "ci95_low": round(float(np.percentile(means, 2.5)), 4),
         "ci95_high": round(float(np.percentile(means, 97.5)), 4),
+        "wilcoxon_p": round(p_val, 4),
+        "wins": wins,
+        "losses": losses,
+        "n": int(len(arr)),
     }
 
 
+def _agg_runs(runs: list[dict[str, Any]], bench: str) -> dict[str, Any] | None:
+    vals = [r[bench] for r in runs if r[bench] is not None]
+    if not vals:
+        return None
+    out: dict[str, Any] = {}
+    for k in ["roc_auc", "f1", "purity", "v_measure", "cross_attack_contam", "reduction_pct"]:
+        arr = np.array([v[k] for v in vals], dtype=np.float64)
+        out[k] = {
+            "mean": round(float(arr.mean()), 4),
+            "std": round(float(arr.std(ddof=1)) if len(arr) > 1 else 0.0, 4),
+        }
+    out["n_clusters_mean"] = round(float(np.mean([v["n_clusters"] for v in vals])), 1)
+    out["thr_mean"] = round(float(np.mean([r["threshold"] for r in runs])), 3)
+    return out
+
+
+def _agg_sweep(runs: list[dict[str, Any]], sweep_key: str) -> dict[str, dict[str, float]]:
+    out: dict[str, dict[str, float]] = {}
+    for thr in ALERTBERT_THR_GRID:
+        tk = f"{thr:.2f}"
+        vals = [r[sweep_key][tk] for r in runs if tk in r.get(sweep_key, {}) and r[sweep_key][tk]]
+        if not vals:
+            continue
+        out[tk] = {
+            "roc_auc": round(float(np.mean([v["roc_auc"] for v in vals])), 4),
+            "f1": round(float(np.mean([v["f1"] for v in vals])), 4),
+            "purity": round(float(np.mean([v["purity"] for v in vals])), 4),
+            "v_measure": round(float(np.mean([v["v_measure"] for v in vals])), 4),
+            "n_clusters": round(float(np.mean([v["n_clusters"] for v in vals])), 1),
+        }
+    return out
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data-dir", default="/data/ait_ads")
+    parser.add_argument("--out-path", default="/app/models/alertbert_loso_rigorous_report.json")
+    args = parser.parse_args()
+
+    torch.set_num_threads(4)
     t_total = time.time()
-    data_dir = Path("/data/ait_ads")
+    data_dir = Path(args.data_dir)
     raw_dir = data_dir / "raw"
     labels_path = data_dir / "labels.csv"
-    out_path = Path("/app/models/alertbert_loso_rigorous_report.json")
+    out_path = Path(args.out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    print("=== [1/4] One-pass load of all 8 AIT-ADS scenarios ===")
+    print("=== [1/4] One-pass load of all 8 AIT-ADS scenarios (real host derivation) ===", flush=True)
     t_load = time.time()
     labels_map = _load_labels(labels_path)
     by_scen: dict[str, list[EventItem]] = {}
+    host_audit: dict[str, Any] = {}
     for scen in ALL_SCENARIOS:
-        by_scen[scen] = load_scenario_events(raw_dir, scen, labels_map.get(scen, []))
+        by_scen[scen], host_audit[scen] = load_scenario_events(raw_dir, scen, labels_map.get(scen, []))
     load_sec = round(time.time() - t_load, 1)
-    print(f"  Loaded all 8 scenarios in {load_sec}s.")
+    print(f"  Loaded all 8 scenarios in {load_sec}s.", flush=True)
 
-    # Pre-build per-fold deterministic data + calibrate deterministic baselines M1 & M2
-    print("\n=== [2/4] Preparing 8 isolated folds & calibrating deterministic baselines ===")
-    fold_eval_windows: dict[str, tuple[list[EventItem], list[EventItem] | None]] = {}
-    baseline_results: dict[str, Any] = {}
-    jobs: list[tuple[Any, ...]] = []
+    print("\n=== [2/4] Running 8-fold LOSO-CV (M1, M2, M5 deterministic + M3, M4, M6 x 5 seeds) ===", flush=True)
+    per_fold: dict[str, Any] = {}
+    sweeps_by_method_fold: dict[str, dict[str, list[dict[str, dict[str, float]]]]] = {
+        m: {"sweep_a": [], "sweep_b": []} for m in ("m3_rope_noh", "m4_rope_full", "m5_hist", "m6_norope_noh")
+    }
 
     for fold_idx, test_scen in enumerate(ALL_SCENARIOS):
+        tf = time.time()
         train_scens = [s for s in ALL_SCENARIOS if s != test_scen]
         fold_rng = random.Random(EVAL_SEED + fold_idx)
 
-        # Strict train-only vocab
         vocab = AlertVocabulary(min_freq=10)
         train_tokens: list[str] = []
         train_seqs: list[list[EventItem]] = []
@@ -586,13 +697,11 @@ def main() -> None:
         val_window.sort(key=lambda e: e.ts)
         val_window = val_window[:260]
 
-        # Fixed test windows strictly from held-out test_scen
         eval_rng = random.Random(EVAL_SEED + 1000 + fold_idx)
         test_win_a = _build_eval_window_natural(by_scen[test_scen], eval_rng, max_per_phase=30, max_benign=90)
-        test_win_b = _build_hard_simultaneous_window(by_scen[test_scen], eval_rng, attack_k=35, noise_k=100)
-        fold_eval_windows[test_scen] = (test_win_a, test_win_b)
+        test_win_b, meta_b = _build_hard_simultaneous_window(by_scen[test_scen], eval_rng, attack_k=35, noise_k=100)
 
-        # Calibrate M1 (Time-Delta) & M2 (Host + Time-Delta) strictly on train-only val_window
+        # Calibrate M1 (Time-Delta) & M2 (Real Host + Time-Delta) strictly on train-only val_window
         v_labels = [e.phase for e in val_window]
         v_ts = np.array([e.ts for e in val_window], dtype=np.float64)
         v_hosts = [e.host for e in val_window]
@@ -604,12 +713,10 @@ def main() -> None:
         best_d1, best_s1 = 60, -1.0
         best_d2, best_s2 = 60, -1.0
         for delta in TIME_DELTA_GRID:
-            p1 = cluster_time_delta_baseline(v_ts, delta_threshold_sec=delta)
-            sc1 = _combo_score(_compute_metrics(v_labels, p1, v_sim_td))
+            sc1 = _combo_score(_compute_metrics(v_labels, cluster_time_delta_baseline(v_ts, delta), v_sim_td))
             if sc1 > best_s1:
                 best_s1, best_d1 = sc1, delta
-            p2 = cluster_host_time_delta(v_ts, v_hosts, delta_threshold_sec=delta)
-            sc2 = _combo_score(_compute_metrics(v_labels, p2, v_sim_htd))
+            sc2 = _combo_score(_compute_metrics(v_labels, cluster_host_time_delta(v_ts, v_hosts, delta), v_sim_htd))
             if sc2 > best_s2:
                 best_s2, best_d2 = sc2, delta
 
@@ -623,163 +730,226 @@ def main() -> None:
             sim_td = 1.0 / (1.0 + wdt / 60.0)
             same_h = (np.asarray(wh)[:, None] == np.asarray(wh)[None, :]).astype(np.float64)
             sim_htd = same_h * sim_td
-            m1 = _compute_metrics(wl, cluster_time_delta_baseline(wt, best_d1), sim_td)
-            m2 = _compute_metrics(wl, cluster_host_time_delta(wt, wh, best_d2), sim_htd)
-            return m1, m2
+            return (
+                _compute_metrics(wl, cluster_time_delta_baseline(wt, best_d1), sim_td),
+                _compute_metrics(wl, cluster_host_time_delta(wt, wh, best_d2), sim_htd),
+            )
 
         m1_a, m2_a = _eval_bl(test_win_a)
         m1_b, m2_b = _eval_bl(test_win_b)
-        baseline_results[test_scen] = {
-            "vocab_size": len(vocab),
-            "m1_delta_sec": best_d1,
-            "m2_delta_sec": best_d2,
-            "m1_a": m1_a,
-            "m2_a": m2_a,
-            "m1_b": m1_b,
-            "m2_b": m2_b,
-            "n_alerts_a": len(test_win_a),
-            "n_alerts_b": len(test_win_b) if test_win_b is not None else 0,
-        }
 
+        # M5: Non-neural Token-Histogram + Time baseline
+        m5_res = _eval_embeddings_with_sweep(
+            val_embs=compute_token_histogram_embeddings(val_window, vocab),
+            val_window=val_window,
+            win_a_embs=compute_token_histogram_embeddings(test_win_a, vocab),
+            test_win_a=test_win_a,
+            win_b_embs=compute_token_histogram_embeddings(test_win_b, vocab) if test_win_b else None,
+            test_win_b=test_win_b,
+            w_emb=0.80,
+            w_time=0.20,
+            w_host=0.0,
+        )
+        sweeps_by_method_fold["m5_hist"]["sweep_a"].append(m5_res["sweep_a"])
+        if m5_res["sweep_b"]:
+            sweeps_by_method_fold["m5_hist"]["sweep_b"].append(m5_res["sweep_b"])
+
+        # Neural runs: 5 seeds for RoPE (M3/M4) + 5 seeds for no-RoPE (M6)
+        m3_runs: list[dict[str, Any]] = []
+        m4_runs: list[dict[str, Any]] = []
+        m6_runs: list[dict[str, Any]] = []
         for seed in NEURAL_SEEDS:
-            jobs.append(
-                (
-                    test_scen,
-                    seed,
-                    train_seqs,
+            # RoPE model -> M3 (no-host) & M4 (full)
+            rope_model = _train_model(train_seqs, vocab, seed=seed, use_rope=True)
+            m3_runs.append(
+                _eval_embeddings_with_sweep(
+                    _encode_events(rope_model, vocab, val_window, use_host=False),
                     val_window,
+                    _encode_events(rope_model, vocab, test_win_a, use_host=False),
                     test_win_a,
+                    _encode_events(rope_model, vocab, test_win_b, use_host=False) if test_win_b else None,
                     test_win_b,
-                    vocab.itos,
-                    dict(vocab.counter),
+                    w_emb=0.80,
+                    w_time=0.20,
+                    w_host=0.0,
+                )
+            )
+            m4_runs.append(
+                _eval_embeddings_with_sweep(
+                    _encode_events(rope_model, vocab, val_window, use_host=True),
+                    val_window,
+                    _encode_events(rope_model, vocab, test_win_a, use_host=True),
+                    test_win_a,
+                    _encode_events(rope_model, vocab, test_win_b, use_host=True) if test_win_b else None,
+                    test_win_b,
+                    w_emb=0.72,
+                    w_time=0.16,
+                    w_host=0.12,
                 )
             )
 
-    print(f"\n=== [3/4] Running {len(jobs)} isolated neural trainings sequentially (no fork deadlock) ===", flush=True)
-    torch.set_num_threads(4)
-    first_res = _run_neural_fold_seed(jobs[0])
-    single_sec = first_res["seconds"]
-    print(f"  [1/{len(jobs)}] fold={first_res['test_scen']} seed={first_res['seed']} ({single_sec:.2f}s) — est remaining ~{single_sec * (len(jobs) - 1):.0f}s", flush=True)
+            # No-RoPE model -> M6 (no-host)
+            norope_model = _train_model(train_seqs, vocab, seed=seed, use_rope=False)
+            m6_runs.append(
+                _eval_embeddings_with_sweep(
+                    _encode_events(norope_model, vocab, val_window, use_host=False),
+                    val_window,
+                    _encode_events(norope_model, vocab, test_win_a, use_host=False),
+                    test_win_a,
+                    _encode_events(norope_model, vocab, test_win_b, use_host=False) if test_win_b else None,
+                    test_win_b,
+                    w_emb=0.80,
+                    w_time=0.20,
+                    w_host=0.0,
+                )
+            )
 
-    neural_raw: list[dict[str, Any]] = [first_res]
-    t_seq = time.time()
-    for idx, job in enumerate(jobs[1:], start=2):
-        res = _run_neural_fold_seed(job)
-        neural_raw.append(res)
-        if idx % 5 == 0 or idx == len(jobs):
-            print(f"  [{idx}/{len(jobs)}] fold={res['test_scen']} seed={res['seed']} ({res['seconds']:.2f}s, elapsed={time.time() - t_seq:.1f}s)", flush=True)
+        for mk, rlist in [("m3_rope_noh", m3_runs), ("m4_rope_full", m4_runs), ("m6_norope_noh", m6_runs)]:
+            sweeps_by_method_fold[mk]["sweep_a"].append(_agg_sweep(rlist, "sweep_a"))
+            sb = _agg_sweep(rlist, "sweep_b")
+            if sb:
+                sweeps_by_method_fold[mk]["sweep_b"].append(sb)
 
-    # Aggregate per-fold means & cross-seed std
-    metrics_keys = ["roc_auc", "f1", "purity", "v_measure", "cross_attack_contam", "reduction_pct"]
-    per_fold: dict[str, Any] = {}
-    for scen in ALL_SCENARIOS:
-        runs = [r for r in neural_raw if r["test_scen"] == scen]
-        bl = baseline_results[scen]
-
-        def _agg(variant: str, bench: str) -> dict[str, Any] | None:
-            vals = [r[variant][bench] for r in runs if r[variant][bench] is not None]
-            if not vals:
-                return None
-            out: dict[str, Any] = {}
-            for k in metrics_keys:
-                arr = np.array([v[k] for v in vals], dtype=np.float64)
-                out[k] = {"mean": round(float(arr.mean()), 4), "std": round(float(arr.std(ddof=1)) if len(arr) > 1 else 0.0, 4)}
-            out["n_clusters_mean"] = round(float(np.mean([v["n_clusters"] for v in vals])), 1)
-            out["thr_mean"] = round(float(np.mean([r[variant]["threshold"] for r in runs])), 3)
-            return out
-
-        per_fold[scen] = {
-            "baseline": bl,
-            "m3_no_host_a": _agg("m3_no_host", "bench_a"),
-            "m3_no_host_b": _agg("m3_no_host", "bench_b"),
-            "m4_full_a": _agg("m4_full", "bench_a"),
-            "m4_full_b": _agg("m4_full", "bench_b"),
+        per_fold[test_scen] = {
+            "vocab_size": len(vocab),
+            "n_alerts_a": len(test_win_a),
+            "bench_b_meta": meta_b,
+            "m1_delta_sec": best_d1,
+            "m2_delta_sec": best_d2,
+            "m5_thr": m5_res["threshold"],
+            "m1_a": m1_a,
+            "m2_a": m2_a,
+            "m5_a": m5_res["bench_a"],
+            "m3_a": _agg_runs(m3_runs, "bench_a"),
+            "m4_a": _agg_runs(m4_runs, "bench_a"),
+            "m6_a": _agg_runs(m6_runs, "bench_a"),
+            "m1_b": m1_b,
+            "m2_b": m2_b,
+            "m5_b": m5_res["bench_b"],
+            "m3_b": _agg_runs(m3_runs, "bench_b"),
+            "m4_b": _agg_runs(m4_runs, "bench_b"),
+            "m6_b": _agg_runs(m6_runs, "bench_b"),
         }
+        print(
+            f"  Fold {fold_idx+1}/8 [{test_scen:15s}] done in {time.time()-tf:.1f}s | "
+            f"A AUC: M1={m1_a['roc_auc']:.3f} M2={m2_a['roc_auc']:.3f} M5={m5_res['bench_a']['roc_auc']:.3f} "
+            f"M6={per_fold[test_scen]['m6_a']['roc_auc']['mean']:.3f} "
+            f"M3={per_fold[test_scen]['m3_a']['roc_auc']['mean']:.3f} "
+            f"M4={per_fold[test_scen]['m4_a']['roc_auc']['mean']:.3f}",
+            flush=True,
+        )
 
-    # Paired per-fold differences & 95% bootstrap CIs
+    # Paired comparisons with Bootstrap 95% CI + Wilcoxon signed-rank p-value
+    def _val(pf: dict[str, Any], key: str, metric: str) -> float | None:
+        obj = pf.get(key)
+        if not obj:
+            return None
+        v = obj.get(metric)
+        if isinstance(v, dict):
+            return float(v["mean"])
+        return float(v) if v is not None else None
+
+    comparisons = [
+        ("m2_host_td_minus_m1_td", "m2", "m1"),
+        ("m5_hist_minus_m1_td", "m5", "m1"),
+        ("m6_norope_minus_m5_hist", "m6", "m5"),
+        ("m3_rope_minus_m6_norope", "m3", "m6"),
+        ("m4_full_minus_m3_noh", "m4", "m3"),
+        ("m4_full_minus_m2_host_td", "m4", "m2"),
+        ("m3_rope_minus_m1_td", "m3", "m1"),
+        ("m3_rope_minus_m5_hist", "m3", "m5"),
+    ]
     paired: dict[str, Any] = {"bench_a": {}, "bench_b": {}}
-    for bench_key, m_bl_suffix in [("bench_a", "a"), ("bench_b", "b")]:
-        for label, neural_key, bl_key in [
-            ("m4_full_minus_m2_host_td", f"m4_full_{m_bl_suffix}", f"m2_{m_bl_suffix}"),
-            ("m3_nohost_minus_m1_td", f"m3_no_host_{m_bl_suffix}", f"m1_{m_bl_suffix}"),
-            ("m3_nohost_minus_m2_host_td", f"m3_no_host_{m_bl_suffix}", f"m2_{m_bl_suffix}"),
-            ("m4_full_minus_m3_nohost", f"m4_full_{m_bl_suffix}", f"m3_no_host_{m_bl_suffix}"),
-        ]:
-            res_map: dict[str, Any] = {}
-            for k in ["roc_auc", "f1", "purity", "v_measure", "cross_attack_contam"]:
-                deltas: list[float] = []
-                for scen in ALL_SCENARIOS:
-                    pf = per_fold[scen]
-                    if "m3" in bl_key or "m4" in bl_key:
-                        v_left = pf[neural_key]
-                        v_right = pf[f"m3_no_host_{m_bl_suffix}"]
-                        if v_left and v_right:
-                            deltas.append(v_left[k]["mean"] - v_right[k]["mean"])
-                    else:
-                        v_left = pf[neural_key]
-                        v_right = pf["baseline"][bl_key]
-                        if v_left and v_right:
-                            deltas.append(v_left[k]["mean"] - v_right[k])
-                res_map[k] = _bootstrap_ci(deltas)
-            paired[bench_key][label] = res_map
+    for bk, suf in [("bench_a", "a"), ("bench_b", "b")]:
+        for name, left, right in comparisons:
+            paired[bk][name] = {}
+            for metric in ["roc_auc", "f1", "purity", "v_measure"]:
+                deltas = []
+                for s in ALL_SCENARIOS:
+                    vl = _val(per_fold[s], f"{left}_{suf}", metric)
+                    vr = _val(per_fold[s], f"{right}_{suf}", metric)
+                    if vl is not None and vr is not None:
+                        deltas.append(vl - vr)
+                paired[bk][name][metric] = _bootstrap_ci(deltas)
+
+    # Aggregate threshold sensitivity table across 8 folds
+    thr_sensitivity: dict[str, Any] = {}
+    for mk, sweeps in sweeps_by_method_fold.items():
+        thr_sensitivity[mk] = {}
+        for sk in ("sweep_a", "sweep_b"):
+            rows: dict[str, Any] = {}
+            for thr in ALERTBERT_THR_GRID:
+                tk = f"{thr:.2f}"
+                fold_vals = [fs[tk] for fs in sweeps[sk] if tk in fs]
+                if not fold_vals:
+                    continue
+                rows[tk] = {
+                    "roc_auc_mean": round(float(np.mean([x["roc_auc"] for x in fold_vals])), 4),
+                    "f1_mean": round(float(np.mean([x["f1"] for x in fold_vals])), 4),
+                    "v_measure_mean": round(float(np.mean([x["v_measure"] for x in fold_vals])), 4),
+                    "v_measure_std": round(float(np.std([x["v_measure"] for x in fold_vals], ddof=1)), 4),
+                    "purity_mean": round(float(np.mean([x["purity"] for x in fold_vals])), 4),
+                    "n_clusters_mean": round(float(np.mean([x["n_clusters"] for x in fold_vals])), 1),
+                }
+            thr_sensitivity[mk][sk] = rows
+
+    # Overall means per method
+    overall_means: dict[str, Any] = {"bench_a": {}, "bench_b": {}}
+    for bk, suf in [("bench_a", "a"), ("bench_b", "b")]:
+        for m in ("m1", "m2", "m5", "m6", "m3", "m4"):
+            overall_means[bk][m] = {}
+            for metric in ["roc_auc", "f1", "purity", "v_measure"]:
+                vals = [v for s in ALL_SCENARIOS if (v := _val(per_fold[s], f"{m}_{suf}", metric)) is not None]
+                overall_means[bk][m][metric] = round(float(np.mean(vals)), 4) if vals else 0.0
 
     total_sec = round(time.time() - t_total, 1)
     report = {
+        "step1a_m1_eq_m2_root_cause": {
+            "finding": "agent.name is 100% constant ('wazuh-client') across all 8 AIT-ADS scenarios.",
+            "fix": "Derived true host from predecoder.hostname with location-based fallback (intranet-server, suricata-sensor, webserver, etc.).",
+            "per_scenario_host_audit": host_audit,
+        },
         "protocol": {
             "cv": "8-fold Leave-One-Scenario-Out (LOSO-CV)",
             "neural_seeds": NEURAL_SEEDS,
-            "total_models_trained": len(jobs),
-            "per_fold_train_only_vocab": True,
-            "per_fold_train_only_calibration": True,
-            "time_delta_grid_sec": TIME_DELTA_GRID,
-            "alertbert_thr_grid": ALERTBERT_THR_GRID,
+            "total_neural_models_trained": len(ALL_SCENARIOS) * len(NEURAL_SEEDS) * 2,
+            "methods": {
+                "M1": "Time-Delta only (deterministic, calibrated per fold)",
+                "M2": "Real Host + Time-Delta (deterministic, calibrated per fold)",
+                "M5": "Token-Histogram + Time (non-neural local context bag-of-tokens, radius=5, calibrated per fold)",
+                "M6": "AlertBERT without RoPE time encoding (no-host, 5 seeds)",
+                "M3": "AlertBERT with RoPE time encoding (no-host, 5 seeds)",
+                "M4": "AlertBERT with RoPE + Real Host (full, 5 seeds)",
+            },
             "hard_noise_tokens": sorted(HARD_NOISE_TOKENS),
             "benchmark_b_shared_host": True,
             "epochs": EPOCHS,
         },
-        "timings": {
-            "load_8_scenarios_sec": load_sec,
-            "single_model_sec": single_sec,
-            "total_runtime_sec": total_sec,
-        },
-        "paired_bootstrap_95ci": paired,
+        "timings": {"load_sec": load_sec, "total_sec": total_sec},
+        "overall_means": overall_means,
+        "paired_wilcoxon_and_bootstrap": paired,
+        "threshold_sensitivity": thr_sensitivity,
         "per_fold": per_fold,
     }
     out_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    # Print honest summary tables
-    print("\n=== [4/4] HONEST 8-FOLD LOSO-CV RESULTS (total " + f"{total_sec}s) ===")
-    for bench_name, suf in [("BENCHMARK A (Natural Unseen)", "a"), ("BENCHMARK B (Same-Host Simultaneous + Hard Noise)", "b")]:
-        print(f"\n--- {bench_name} ---")
-        print(f"{'Scenario':15s} | {'M1(TD) AUC/F1/V (d)':24s} | {'M2(H+TD) AUC/F1/V (d)':24s} | {'M3(AB-noH) AUC/F1/V (t)':26s} | {'M4(AB-full) AUC/F1/V (t)':26s}")
-        for scen in ALL_SCENARIOS:
-            pf = per_fold[scen]
-            bl = pf["baseline"]
-            m1, m2 = bl[f"m1_{suf}"], bl[f"m2_{suf}"]
-            m3, m4 = pf[f"m3_no_host_{suf}"], pf[f"m4_full_{suf}"]
-            if not m1 or not m3:
-                print(f"{scen:15s} | SKIPPED (<2 attack phases)")
-                continue
-            print(
-                f"{scen:15s} | "
-                f"{m1['roc_auc']:.3f}/{m1['f1']:.3f}/{m1['v_measure']:.3f} ({bl['m1_delta_sec']:3d}s) | "
-                f"{m2['roc_auc']:.3f}/{m2['f1']:.3f}/{m2['v_measure']:.3f} ({bl['m2_delta_sec']:3d}s) | "
-                f"{m3['roc_auc']['mean']:.3f}/{m3['f1']['mean']:.3f}/{m3['v_measure']['mean']:.3f} ({m3['thr_mean']:.2f}) | "
-                f"{m4['roc_auc']['mean']:.3f}/{m4['f1']['mean']:.3f}/{m4['v_measure']['mean']:.3f} ({m4['thr_mean']:.2f})"
-            )
-
-    print("\n--- PAIRED PER-FOLD DIFFERENCES & 95% BOOTSTRAP CI (8 folds) ---")
+    print(f"\n=== [3/4] OVERALL MEANS (8 folds, {total_sec}s) ===", flush=True)
     for bk in ("bench_a", "bench_b"):
         print(f"\n[{bk}]")
-        for comp, stats in paired[bk].items():
-            auc_s, f1_s, v_s, pur_s = stats["roc_auc"], stats["f1"], stats["v_measure"], stats["purity"]
+        for m in ("m1", "m2", "m5", "m6", "m3", "m4"):
+            om = overall_means[bk][m]
+            print(f"  {m.upper():3s} | AUC={om['roc_auc']:.4f} | F1={om['f1']:.4f} | Purity={om['purity']:.4f} | V={om['v_measure']:.4f}")
+
+    print("\n=== [4/4] PAIRED WILCOXON + 95% BOOTSTRAP CI ===", flush=True)
+    for bk in ("bench_a", "bench_b"):
+        print(f"\n[{bk}]")
+        for name, stats in paired[bk].items():
+            a, f, v = stats["roc_auc"], stats["f1"], stats["v_measure"]
             print(
-                f"  {comp:28s} | dAUC={auc_s['mean']:+.4f} [{auc_s['ci95_low']:+.4f},{auc_s['ci95_high']:+.4f}] "
-                f"| dF1={f1_s['mean']:+.4f} [{f1_s['ci95_low']:+.4f},{f1_s['ci95_high']:+.4f}] "
-                f"| dV={v_s['mean']:+.4f} [{v_s['ci95_low']:+.4f},{v_s['ci95_high']:+.4f}] "
-                f"| dPur={pur_s['mean']:+.4f}"
+                f"  {name:26s} | dAUC={a['mean']:+.4f} [{a['ci95_low']:+.4f},{a['ci95_high']:+.4f}] p={a['wilcoxon_p']:.4f} ({a['wins']}/{a['n']}) "
+                f"| dV={v['mean']:+.4f} p={v['wilcoxon_p']:.4f} | dF1={f['mean']:+.4f} p={f['wilcoxon_p']:.4f}"
             )
-    print(f"\nSaved full report to {out_path}")
+    print(f"\nSaved report to {out_path}", flush=True)
 
 
 if __name__ == "__main__":

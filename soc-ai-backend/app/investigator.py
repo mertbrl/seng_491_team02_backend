@@ -5,7 +5,12 @@ import time
 from typing import Any
 
 from .config import Settings
-from .grouper import AlertGroup, group_alerts
+from .grouper import (
+    AlertGroup,
+    detect_mixed_cluster,
+    group_alerts,
+    resolve_stable_incident_id,
+)
 from .indexer_client import WazuhIndexerClient, utc_now_iso
 from .models import (
     AgentTraceStep,
@@ -18,6 +23,7 @@ from .models import (
     Verdict,
 )
 from .normalizer import normalize_wcs_finding
+from .wazuh_adapter import WazuhAdapter
 
 
 def _classify_plan(group: AlertGroup) -> tuple[str, str]:
@@ -113,7 +119,22 @@ def investigate_group(
     indexer: WazuhIndexerClient,
     cfg: Settings,
     existing_incident: dict[str, Any] | None = None,
+    adapter: WazuhAdapter | None = None,
 ) -> Incident:
+    wa = adapter or WazuhAdapter(indexer, cfg)
+    mixed_warning, mixed_reason = detect_mixed_cluster(group.alerts)
+    preferred_anchor = (
+        str(existing_incident.get("anchorFindingId") or "") or None
+        if existing_incident
+        else None
+    )
+    chosen_anchor, anchor_conflict = wa.select_anchor_finding(
+        group.alerts,
+        group.incident_id,
+        preferred_anchor_id=preferred_anchor,
+    )
+    group.anchor = chosen_anchor
+
     # --- Agent 1: Investigation Coordinator (deterministic planner) ---
     t0 = time.perf_counter()
     plan_type, display_title = _classify_plan(group)
@@ -140,19 +161,15 @@ def investigate_group(
             f"{len(group.alerts)} ilişkili alarm ({' + '.join(sources)}) "
             f"{group.incident_id} altında toplandı; IP etkinliği, host zaman çizelgesi "
             f"ve geçmiş 30 günlük sıklık kontrolü başlatıldı."
+            + (f" [UYARI: {mixed_reason}]" if mixed_warning else "")
         ),
         durationMs=coord_ms,
-        status="completed",
+        status="warning" if mixed_warning else "completed",
     )
 
-    # --- Agent 2: Log Investigation Agent (REAL Indexer queries) ---
+    # --- Agent 2: Log Investigation Agent (REAL Indexer queries via adapter) ---
     t1 = time.perf_counter()
-    ip_events = indexer.search(
-        cfg.events_pattern,
-        {"term": {"source.ip": group.source_ip}},
-        size=100,
-        sort=[{"@timestamp": "asc"}],
-    )
+    ip_events = wa.fetch_events_by_ip(group.source_ip, size=100)
     first_dt = _parse_iso(group.first_seen)
     historical_count = 0
     post_compromise_hits: list[dict[str, Any]] = []
@@ -171,12 +188,7 @@ def investigate_group(
         if "/uploads/cmd.php" in orig and "200" in orig:
             http_200_upload_hits.append(hit)
 
-    host_sys_events = indexer.search(
-        "wazuh-events-v5-system-activity",
-        {"term": {"wazuh.agent.name": group.host}},
-        size=20,
-        sort=[{"@timestamp": "desc"}],
-    )
+    host_sys_events = wa.fetch_host_system_events(group.host, size=20)
     for hit in host_sys_events:
         orig = str(((hit.get("_source") or {}).get("event") or {}).get("original") or "").lower()
         if group.source_ip in orig:
@@ -211,13 +223,13 @@ def investigate_group(
         status="completed",
     )
 
-    # --- Agent 3: Evidence Verification Agent (REAL doc-ID verification) ---
+    # --- Agent 3: Evidence Verification Agent (REAL doc-ID verification via adapter) ---
     t2 = time.perf_counter()
     candidate_alerts = _select_candidate_evidence(group)
     evidence_items: list[EvidenceItem] = []
 
     for idx, alert in enumerate(candidate_alerts, start=1):
-        live_doc = indexer.get_doc(alert.sourceIndex, alert.alertId)
+        live_doc = wa.verify_document(alert.sourceIndex, alert.alertId)
         verified = bool(live_doc and live_doc.get("found"))
         summary_text = alert.original or alert.title
         if len(summary_text) > 180:
@@ -234,10 +246,9 @@ def investigate_group(
             )
         )
 
-    # Include up to 1 corroborating raw system event if discovered.
     if post_compromise_hits and plan_type == "credential_access":
         hit = post_compromise_hits[0]
-        live_doc = indexer.get_doc(hit["_index"], hit["_id"])
+        live_doc = wa.verify_document(hit["_index"], hit["_id"])
         src = hit.get("_source") or {}
         evidence_items.append(
             EvidenceItem(
@@ -349,6 +360,9 @@ def investigate_group(
         caseStatus=case_status,
         anchorFindingId=group.anchor.alertId,
         anchorFindingIndex=group.anchor.sourceIndex,
+        memberFindingIds=[a.alertId for a in group.alerts],
+        mixedClusterWarning=mixed_warning,
+        mixedClusterReason=mixed_reason,
         analystDecision=analyst_decision,
         analystNote=analyst_note,
         updatedAt=now,
@@ -356,7 +370,7 @@ def investigate_group(
         evidence=evidence_items,
     )
 
-    # Persist to soc-ai-incidents and soc-ai-investigations
+    # Source of Truth: always write full incident & investigation first.
     indexer.index_doc(
         cfg.incidents_index, incident.id, incident.model_dump(), refresh=True
     )
@@ -368,6 +382,8 @@ def investigate_group(
             "createdAt": now,
             "verdict": incident.verdict,
             "confidence": incident.confidence,
+            "mixedClusterWarning": incident.mixedClusterWarning,
+            "mixedClusterReason": incident.mixedClusterReason,
             "agentTrace": [s.model_dump() for s in incident.agentTrace],
             "evidenceCount": len(incident.evidence),
             "verifiedEvidenceCount": verified_count,
@@ -375,44 +391,15 @@ def investigate_group(
         refresh=True,
     )
 
-    # Write native wazuh.case on the anchor finding (only overwrite if no case exists yet
-    # so we preserve analyst edits in Wazuh Case Management UI!).
-    anchor_live = indexer.get_doc(incident.anchorFindingIndex, incident.anchorFindingId)
-    existing_case = (
-        ((anchor_live or {}).get("_source") or {}).get("wazuh", {}).get("case")
+    # Reflect concise summary onto wazuh.case via isolated adapter (never overwrites other incident).
+    sync_status, sync_err = wa.sync_incident_case(
+        incident, verified_count=verified_count, anchor_conflict=anchor_conflict
     )
-    if not existing_case:
-        wazuh_case_status = (
-            "completed" if incident.caseStatus == "false_positive" else incident.caseStatus
-        )
-        case_obj = {
-            "title": f"[{incident.id}] {incident.title}",
-            "description": incident.summary,
-            "status": wazuh_case_status,
-            "severity": incident.severity,
-            "priority": _severity_to_case_priority(incident.severity),
-            "tlp": "TLP:AMBER",
-            "tags": [incident.id, "soc-ai", incident.verdict],
-            "user": {"name": "soc-ai-agent"},
-            "created_at": now,
-            "updated_at": now,
-            "comments": [
-                {
-                    "author": "soc-ai-agent",
-                    "comment": (
-                        f"Otomatik 3-agent incelemesi tamamlandi. "
-                        f"Karar: {incident.verdict} (%{int(incident.confidence * 100)}). "
-                        f"Gruplanan alarm: {incident.rawAlertCount} -> 1. "
-                        f"Dogrulanan kanit: {verified_count}/{len(incident.evidence)}."
-                    ),
-                    "created_at": now,
-                    "updated_at": now,
-                }
-            ],
-        }
-        indexer.update_finding_case(
-            incident.anchorFindingIndex, incident.anchorFindingId, case_obj
-        )
+    incident.caseSyncStatus = sync_status
+    incident.caseSyncError = sync_err
+    indexer.index_doc(
+        cfg.incidents_index, incident.id, incident.model_dump(), refresh=True
+    )
 
     return incident
 
@@ -422,13 +409,9 @@ def run_pipeline(
     cfg: Settings,
     grouper_mode: str | None = None,
 ) -> dict[str, Any]:
-    indexer.ensure_soc_indices()
-    raw_hits = indexer.search(
-        cfg.findings_pattern,
-        {"match_all": {}},
-        size=1000,
-        sort=[{"@timestamp": "asc"}],
-    )
+    wa = WazuhAdapter(indexer, cfg)
+    wa.ensure_indices()
+    raw_hits = wa.fetch_findings(size=1000)
     if not raw_hits:
         return {
             "rawFindings": 0,
@@ -440,18 +423,32 @@ def run_pipeline(
     active_mode = (grouper_mode or cfg.grouper_mode).lower()
     groups = group_alerts(alerts, mode=active_mode, model_dir=cfg.alertbert_model_dir)
 
+    # Load existing incidents once for stable incident ID matching across re-grouping
+    existing_hits = indexer.search(cfg.incidents_index, {"match_all": {}}, size=500)
+    existing_incidents = [h["_source"] for h in existing_hits if h.get("_source")]
+
     incidents: list[Incident] = []
     current_ids: set[str] = set()
+    claimed_ids: set[str] = set()
     for grp in groups:
-        current_ids.add(grp.incident_id)
-        existing_hit = indexer.get_doc(cfg.incidents_index, grp.incident_id)
-        existing_src = existing_hit.get("_source") if existing_hit else None
-        inc = investigate_group(grp, indexer, cfg, existing_incident=existing_src)
+        member_ids = [a.alertId for a in grp.alerts]
+        stable_id, matched_src = resolve_stable_incident_id(
+            member_ids,
+            grp.incident_id,
+            existing_incidents,
+            jaccard_threshold=0.50,
+            claimed_ids=claimed_ids,
+        )
+        grp.incident_id = stable_id
+        claimed_ids.add(stable_id)
+        current_ids.add(stable_id)
+        inc = investigate_group(
+            grp, indexer, cfg, existing_incident=matched_src, adapter=wa
+        )
         incidents.append(inc)
 
     # Remove stale incident docs left over from prior grouper modes/thresholds.
-    old_hits = indexer.search(cfg.incidents_index, {"match_all": {}}, size=200)
-    for h in old_hits:
+    for h in existing_hits:
         oid = str(h.get("_id") or "")
         if oid and oid not in current_ids:
             indexer.client.delete(

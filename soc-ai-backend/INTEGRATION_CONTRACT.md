@@ -1,0 +1,25 @@
+# Wazuh 5.0 Entegrasyon Sözleşmesi (Adım 2)
+
+Bu doküman `soc-ai-backend` ile Wazuh 5.0 Indexer / Case Management arasındaki sağlamlaştırılmış kuralları tanımlar. Tüm Wazuh 5.0 özgü erişimler tek bir izole adaptörde ([`app/wazuh_adapter.py`](app/wazuh_adapter.py)) toplanmıştır.
+
+## 1. Tek Doğru Kaynak (Source of Truth) & Uzlaştırma
+- **Tek doğru kaynak:** `soc-ai-incidents` (ve ayrıntılı izler için `soc-ai-investigations`).
+- **Yansıma:** `wazuh.case` yalnızca Wazuh Dashboard'un *Case Management* ekranında görünmesi için oluşturulan özet yansımadır.
+- Yazma sırasında Indexer hatası oluşursa incident ve analist kararı kaybolmaz; `caseSyncStatus = "pending_retry"` ve `caseSyncError` kaydedilir.
+- `POST /api/cases/reconcile` uç noktası tüm `pending_retry` kayıtlarını yeniden senkronize ederek `"synced"` durumuna getirir.
+
+## 2. Sabit Anchor Seçim Kuralı & Çakışma Koruması
+- Aday finding'ler deterministik sırayla dizilir: **`en yüksek severityScore → en erken timestamp → alertId`** (yeniden gruplamada mevcut anchor varsa önce o korunur).
+- Seçilen finding üzerinde zaten **başka bir `INC-...` kimliğine ait** `wazuh.case` varsa **asla üzerine yazılmaz**; gruptaki bir sonraki boş finding seçilir.
+- Gruptaki tüm finding'ler başka incident'lara aitse `caseSyncStatus = "conflict_skipped"` olarak işaretlenir; **veri kaybı yaşanmaz**.
+
+## 3. Yeniden Gruplamada Kararlı Incident ID
+- Yeni gruplanan her kümenin `memberFindingIds` listesi, mevcut `soc-ai-incidents` kayıtlarıyla karşılaştırılır.
+- **Jaccard örtüşmesi ≥ `0.50`** ise veya mevcut bir incident'ın `anchorFindingId` değeri yeni kümenin içindeyse aynı `INC-...` kimliği yeniden kullanılır; `analystDecision`, `analystNote` ve `caseStatus` korunur.
+
+## 4. 20 Yorum Sınırı ve Kısa Özet Kuralı
+- Wazuh 5.0 `wazuh.case.comments` alanına **yalnızca `[incident_id]` + kısa özet + (varsa) karışık küme uyarısı** yazılır. Ayrıntılı agent izi ve tam kanıtlar `soc-ai-investigations/{id}-latest` içinde tutulur.
+- `comments` sayısı **20'ye ulaştığında** insan analist notları silinmez; yalnızca en son `soc-ai-agent` yorumu yerinde güncellenir.
+
+## 5. Karışık Küme Uyarısı
+- Bir küme ≥ 4 farklı semantik alarm tipi içeriyor veya benign-benzeri (`mail_activity`, `tls_traffic`, `cron_job`, `av_activity`) ile saldırı-benzeri token'ları birleştiriyorsa `mixedClusterWarning = true` işaretlenir ve hem eklenti ekranında hem `wazuh.case` yorumunda/etiketinde (`mixed-cluster`) gösterilir.

@@ -122,11 +122,20 @@ class RotaryTimeEncoding(nn.Module):
 
 
 class RoPEEncoderBlock(nn.Module):
-    def __init__(self, d_model: int, n_heads: int, ff_mult: int = 4, dropout: float = 0.1, max_exp: int = 14) -> None:
+    def __init__(
+        self,
+        d_model: int,
+        n_heads: int,
+        ff_mult: int = 4,
+        dropout: float = 0.1,
+        max_exp: int = 14,
+        use_rope: bool = True,
+    ) -> None:
         super().__init__()
         assert d_model % n_heads == 0
         self.n_heads = n_heads
         self.head_dim = d_model // n_heads
+        self.use_rope = use_rope
         self.norm1 = nn.LayerNorm(d_model)
         self.qkv = nn.Linear(d_model, d_model * 3, bias=False)
         self.proj = nn.Linear(d_model, d_model, bias=False)
@@ -148,7 +157,8 @@ class RoPEEncoderBlock(nn.Module):
         h = self.norm1(x)
         qkv = self.qkv(h).view(bsz, seqlen, 3, self.n_heads, self.head_dim).permute(2, 0, 3, 1, 4)
         q, k, v = qkv[0], qkv[1], qkv[2]
-        q, k = self.rope.apply(q, k, rel_time)
+        if self.use_rope:
+            q, k = self.rope.apply(q, k, rel_time)
 
         scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(self.head_dim)
         # pad_mask: True where token is PAD
@@ -174,6 +184,7 @@ class AlertBERTModel(nn.Module):
         ff_mult: int = 4,
         max_host_buckets: int = 64,
         dropout: float = 0.1,
+        use_rope: bool = True,
     ) -> None:
         super().__init__()
         self.vocab_size = vocab_size
@@ -182,13 +193,20 @@ class AlertBERTModel(nn.Module):
         self.num_layers = num_layers
         self.ff_mult = ff_mult
         self.max_host_buckets = max_host_buckets
+        self.use_rope = use_rope
 
         self.token_emb = nn.Embedding(vocab_size, d_model, padding_idx=0)
         self.host_emb = nn.Embedding(max_host_buckets, d_model, padding_idx=0)
         self.emb_norm = nn.LayerNorm(d_model)
         self.blocks = nn.ModuleList(
             [
-                RoPEEncoderBlock(d_model=d_model, n_heads=n_heads, ff_mult=ff_mult, dropout=dropout)
+                RoPEEncoderBlock(
+                    d_model=d_model,
+                    n_heads=n_heads,
+                    ff_mult=ff_mult,
+                    dropout=dropout,
+                    use_rope=use_rope,
+                )
                 for _ in range(num_layers)
             ]
         )
@@ -243,7 +261,7 @@ class AlertBERTModel(nn.Module):
         h = F.normalize(h, p=2, dim=-1)
         return h.squeeze(0).cpu().numpy()
 
-    def config_dict(self) -> dict[str, int]:
+    def config_dict(self) -> dict[str, int | bool]:
         return {
             "vocab_size": self.vocab_size,
             "d_model": self.d_model,
@@ -251,6 +269,7 @@ class AlertBERTModel(nn.Module):
             "num_layers": self.num_layers,
             "ff_mult": self.ff_mult,
             "max_host_buckets": self.max_host_buckets,
+            "use_rope": self.use_rope,
         }
 
 
@@ -373,6 +392,7 @@ def load_alertbert_checkpoint(
         ff_mult=int(cfg["ff_mult"]),
         max_host_buckets=int(cfg["max_host_buckets"]),
         dropout=0.0,
+        use_rope=bool(cfg.get("use_rope", True)),
     )
     model.load_state_dict(ckpt["state_dict"])
     model.eval()

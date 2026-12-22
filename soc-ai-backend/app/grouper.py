@@ -39,6 +39,95 @@ def _deterministic_incident_id(host: str, source_ip: str, extra: str = "") -> st
     return f"INC-{digest}"
 
 
+def resolve_stable_incident_id(
+    member_finding_ids: list[str],
+    default_id: str,
+    existing_incidents: list[dict[str, Any]],
+    jaccard_threshold: float = 0.50,
+    claimed_ids: set[str] | None = None,
+) -> tuple[str, dict[str, Any] | None]:
+    """
+    Preserves incident ID across re-grouping when Jaccard overlap >= jaccard_threshold
+    OR when the new group contains an existing incident's anchorFindingId.
+    Prevents analyst decision/case continuity loss when new alerts arrive or models update.
+    """
+    if not existing_incidents:
+        return default_id, None
+    new_set = set(member_finding_ids)
+    best_match: dict[str, Any] | None = None
+    best_score = -1.0
+
+    for inc in existing_incidents:
+        inc_id = str(inc.get("id") or "")
+        if not inc_id or (claimed_ids and inc_id in claimed_ids):
+            continue
+        old_members = set(inc.get("memberFindingIds") or [])
+        old_anchor = str(inc.get("anchorFindingId") or "")
+        anchor_hit = bool(old_anchor and old_anchor in new_set)
+
+        if old_members:
+            union_len = len(new_set | old_members)
+            jaccard = len(new_set & old_members) / union_len if union_len > 0 else 0.0
+        else:
+            jaccard = 0.0
+
+        if jaccard >= jaccard_threshold or anchor_hit:
+            # Prefer higher Jaccard; anchor hit breaks ties upward
+            score = jaccard + (0.25 if anchor_hit else 0.0)
+            if score > best_score:
+                best_score = score
+                best_match = inc
+
+    if best_match is not None:
+        return str(best_match["id"]), best_match
+    return default_id, None
+
+
+BENIGN_LIKE_TOKENS = {
+    "wazuh:mail_activity",
+    "suricata:tls_traffic",
+    "wazuh:cron_job",
+    "wazuh:av_activity",
+    "suricata:policy_noise",
+}
+
+ATTACK_LIKE_TOKENS = {
+    "wazuh:ssh_auth_fail",
+    "wazuh:ssh_auth_success",
+    "wazuh:web_dir_scan",
+    "wazuh:web_upload_exec",
+    "wazuh:web_404_scan",
+    "wazuh:web_attack",
+    "wazuh:priv_esc",
+    "wazuh:reverse_shell",
+    "suricata:ssh_scan",
+    "suricata:web_shell",
+    "suricata:web_attack",
+    "suricata:malware_exploit",
+}
+
+
+def detect_mixed_cluster(alerts: list[CanonicalAlert]) -> tuple[bool, str | None]:
+    """
+    Safety net flagging potentially impure clusters so both the plugin UI and
+    Wazuh Case comment warn the analyst before trusting automated summaries.
+    """
+    tokens = {map_canonical_alert_to_token(a) for a in alerts}
+    if len(tokens) >= 4:
+        return (
+            True,
+            f"Kümede {len(tokens)} farklı alarm tipi bir arada",
+        )
+    has_benign_like = bool(tokens & BENIGN_LIKE_TOKENS)
+    has_attack_like = bool(tokens & ATTACK_LIKE_TOKENS)
+    if has_benign_like and has_attack_like:
+        return (
+            True,
+            "Saldırı ve normal-benzeri alarm tipleri aynı kümede",
+        )
+    return False, None
+
+
 def _pick_anchor(alerts: list[CanonicalAlert]) -> CanonicalAlert:
     """Selects highest-severity alert, tie-breaking on earliest timestamp."""
     return sorted(

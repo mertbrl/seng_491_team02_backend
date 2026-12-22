@@ -77,6 +77,11 @@ class Incident(BaseModel):
     caseStatus: CaseStatus
     anchorFindingId: str
     anchorFindingIndex: str
+    memberFindingIds: list[str] = Field(default_factory=list)
+    caseSyncStatus: Literal["synced", "pending_retry", "conflict_skipped"] = "synced"
+    caseSyncError: str | None = None
+    mixedClusterWarning: bool = False
+    mixedClusterReason: str | None = None
     analystDecision: AnalystDecision = "pending"
     analystNote: str | None = None
     updatedAt: str

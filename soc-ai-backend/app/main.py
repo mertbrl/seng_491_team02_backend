@@ -13,8 +13,10 @@ from .investigator import compute_summary, run_pipeline
 from .models import ChatRequest, FeedbackRequest, Incident
 from .normalizer import normalize_wcs_finding
 from .seeder import seed_demo_scenarios
+from .wazuh_adapter import WazuhAdapter
 
 indexer = WazuhIndexerClient(settings)
+wazuh_adapter = WazuhAdapter(indexer, settings)
 
 
 @asynccontextmanager
@@ -186,27 +188,35 @@ def submit_feedback(incident_id: str, payload: FeedbackRequest) -> dict[str, Any
         comment_text = f"{comment_text} Not: {payload.note}"
     inc.updatedAt = utc_now_iso()
 
+    # Source of Truth: persist analyst verdict in soc-ai-incidents FIRST.
+    inc.updatedAt = utc_now_iso()
     indexer.index_doc(
         settings.incidents_index, inc.id, inc.model_dump(), refresh=True
     )
 
-    # Sync status + comment onto the live Wazuh 5.0 anchor finding case.
-    try:
-        indexer.append_case_comment(
-            inc.anchorFindingIndex,
-            inc.anchorFindingId,
-            status=wazuh_status,
-            author="analyst",
-            comment=comment_text,
-        )
-    except FileNotFoundError:
-        pass
+    # Reflect verdict onto Wazuh Case via isolated adapter (never loses verdict on error).
+    sync_status, sync_err = wazuh_adapter.sync_analyst_feedback(
+        inc,
+        wazuh_status=wazuh_status,
+        comment_text=comment_text,
+        author="analyst",
+    )
+    inc.caseSyncStatus = sync_status
+    inc.caseSyncError = sync_err
+    indexer.index_doc(
+        settings.incidents_index, inc.id, inc.model_dump(), refresh=True
+    )
 
     incidents = _load_incidents()
     return {
         "incident": inc.model_dump(),
         "summary": compute_summary(incidents).model_dump(),
     }
+
+
+@app.post("/api/cases/reconcile")
+def reconcile_cases() -> dict[str, Any]:
+    return wazuh_adapter.reconcile_pending_cases()
 
 
 @app.post("/api/pipeline/run")

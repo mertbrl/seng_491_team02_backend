@@ -1,0 +1,318 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from .config import Settings
+from .indexer_client import MAX_CASE_COMMENTS, WazuhIndexerClient, utc_now_iso
+from .models import CanonicalAlert, Incident
+
+SyncStatus = Literal["synced", "pending_retry", "conflict_skipped"]
+
+# Fixed, documented anchor priority: highest severity -> earliest timestamp -> alertId.
+ANCHOR_RULE_DOC = "severityScore desc, timestamp asc, alertId asc (skipping findings already anchored by another incident)"
+
+
+def _severity_to_priority(severity: str) -> str:
+    return {
+        "critical": "urgent",
+        "high": "high",
+        "medium": "medium",
+        "low": "low",
+    }.get(severity, "medium")
+
+
+def _extract_owning_incident_id(case_obj: dict[str, Any] | None) -> str | None:
+    if not case_obj:
+        return None
+    for tag in case_obj.get("tags") or []:
+        t = str(tag)
+        if t.startswith("INC-"):
+            return t
+    title = str(case_obj.get("title") or "")
+    if title.startswith("[INC-") and "]" in title:
+        return title[1 : title.index("]")]
+    return None
+
+
+def _capped_comments(
+    existing_comments: list[dict[str, Any]],
+    author: str,
+    comment_text: str,
+    now: str,
+    max_comments: int = MAX_CASE_COMMENTS,
+) -> list[dict[str, Any]]:
+    """
+    Enforces Wazuh 5.0's 20-comment limit per finding while preserving analyst notes.
+    When full: updates the latest soc-ai-agent comment in place instead of dropping analyst comments.
+    """
+    comments = [dict(c) for c in existing_comments]
+    new_entry = {
+        "author": author,
+        "comment": comment_text,
+        "created_at": now,
+        "updated_at": now,
+    }
+    if len(comments) < max_comments:
+        comments.append(new_entry)
+        return comments
+
+    # At or above limit: prefer overwriting the latest automated agent comment in place
+    if author == "soc-ai-agent":
+        for idx in range(len(comments) - 1, -1, -1):
+            if comments[idx].get("author") == "soc-ai-agent":
+                comments[idx]["comment"] = comment_text
+                comments[idx]["updated_at"] = now
+                return comments[:max_comments]
+
+    # Otherwise drop the oldest soc-ai-agent comment to preserve human analyst comments
+    for idx in range(len(comments)):
+        if comments[idx].get("author") == "soc-ai-agent":
+            comments.pop(idx)
+            comments.append(new_entry)
+            return comments[:max_comments]
+
+    # Fallback if all 20 comments are human: replace oldest slot to honor hard cap
+    comments.pop(0)
+    comments.append(new_entry)
+    return comments[:max_comments]
+
+
+class WazuhAdapter:
+    """
+    Single isolated adapter layer for all Wazuh 5.0 Indexer & Case Management operations.
+    Source-of-truth contract:
+      - `soc-ai-incidents` is the single source of truth.
+      - `wazuh.case` is a concise reflection (summary + incident ID + optional mixed-cluster warning).
+      - Never overwrites a `wazuh.case` owned by a different incident ID.
+      - Any sync failure is caught and returned as `pending_retry` for later reconciliation.
+    """
+
+    def __init__(self, indexer: WazuhIndexerClient, cfg: Settings) -> None:
+        self.indexer = indexer
+        self.cfg = cfg
+
+    # --- Read operations ---
+    def ensure_indices(self) -> None:
+        self.indexer.ensure_soc_indices()
+
+    def fetch_findings(self, size: int = 1000) -> list[dict[str, Any]]:
+        return self.indexer.search(
+            self.cfg.findings_pattern,
+            {"match_all": {}},
+            size=size,
+            sort=[{"@timestamp": "asc"}],
+        )
+
+    def fetch_events_by_ip(self, source_ip: str, size: int = 100) -> list[dict[str, Any]]:
+        return self.indexer.search(
+            self.cfg.events_pattern,
+            {"term": {"source.ip": source_ip}},
+            size=size,
+            sort=[{"@timestamp": "asc"}],
+        )
+
+    def fetch_host_system_events(self, host: str, size: int = 20) -> list[dict[str, Any]]:
+        return self.indexer.search(
+            "wazuh-events-v5-system-activity",
+            {"term": {"wazuh.agent.name": host}},
+            size=size,
+            sort=[{"@timestamp": "desc"}],
+        )
+
+    def verify_document(self, index_name: str, doc_id: str) -> dict[str, Any] | None:
+        return self.indexer.get_doc(index_name, doc_id)
+
+    def read_finding_case(self, index_name: str, doc_id: str) -> dict[str, Any] | None:
+        doc = self.indexer.get_doc(index_name, doc_id)
+        if not doc:
+            return None
+        return ((doc.get("_source") or {}).get("wazuh") or {}).get("case")
+
+    # --- Anchor selection with collision protection ---
+    def select_anchor_finding(
+        self,
+        candidates: list[CanonicalAlert],
+        incident_id: str,
+        preferred_anchor_id: str | None = None,
+    ) -> tuple[CanonicalAlert, bool]:
+        """
+        Deterministically selects the anchor finding for `incident_id`.
+        Returns (chosen_alert, has_conflict).
+        `has_conflict=True` means EVERY candidate is already owned by another incident;
+        the caller MUST NOT overwrite that finding's `wazuh.case`.
+        """
+        ordered = sorted(
+            candidates,
+            key=lambda a: (
+                0 if (preferred_anchor_id and a.alertId == preferred_anchor_id) else 1,
+                -a.severityScore,
+                a.timestamp,
+                a.alertId,
+            ),
+        )
+        for cand in ordered:
+            existing_case = self.read_finding_case(cand.sourceIndex, cand.alertId)
+            owner = _extract_owning_incident_id(existing_case)
+            if owner is None or owner == incident_id:
+                return cand, False
+        # Every candidate belongs to another incident — return top deterministically, flag conflict
+        return ordered[0], True
+
+    # --- Case reflection writes (concise, capped, fault-tolerant) ---
+    def _build_agent_summary_comment(
+        self,
+        incident: Incident,
+        verified_count: int,
+    ) -> str:
+        msg = (
+            f"[{incident.id}] Karar: {incident.verdict} (%{int(incident.confidence * 100)}). "
+            f"Grup: {incident.rawAlertCount} -> 1 alarm. "
+            f"Kanit: {verified_count}/{len(incident.evidence)}. "
+            f"Detay: soc-ai-investigations/{incident.id}-latest"
+        )
+        if incident.mixedClusterWarning:
+            msg = f"{msg} | UYARI: Karisik kume ({incident.mixedClusterReason or 'coklu alarm tipi'})."
+        return msg
+
+    def sync_incident_case(
+        self,
+        incident: Incident,
+        verified_count: int,
+        anchor_conflict: bool = False,
+    ) -> tuple[SyncStatus, str | None]:
+        if anchor_conflict:
+            return (
+                "conflict_skipped",
+                f"All candidate findings are already anchored by another incident; preserved existing wazuh.case.",
+            )
+        try:
+            existing_case = self.read_finding_case(
+                incident.anchorFindingIndex, incident.anchorFindingId
+            )
+            owner = _extract_owning_incident_id(existing_case)
+            if owner is not None and owner != incident.id:
+                return (
+                    "conflict_skipped",
+                    f"Anchor {incident.anchorFindingId} is owned by {owner}; refusing overwrite.",
+                )
+            now = utc_now_iso()
+            summary_comment = self._build_agent_summary_comment(incident, verified_count)
+            wazuh_status = (
+                "completed" if incident.caseStatus == "false_positive" else incident.caseStatus
+            )
+            if not existing_case:
+                case_obj: dict[str, Any] = {
+                    "title": f"[{incident.id}] {incident.title}",
+                    "description": incident.summary[:300],
+                    "status": wazuh_status,
+                    "severity": incident.severity,
+                    "priority": _severity_to_priority(incident.severity),
+                    "tlp": "TLP:AMBER",
+                    "tags": [incident.id, "soc-ai", incident.verdict]
+                    + (["mixed-cluster"] if incident.mixedClusterWarning else []),
+                    "user": {"name": "soc-ai-agent"},
+                    "created_at": now,
+                    "updated_at": now,
+                    "comments": _capped_comments([], "soc-ai-agent", summary_comment, now),
+                }
+            else:
+                case_obj = dict(existing_case)
+                case_obj["status"] = wazuh_status
+                case_obj["updated_at"] = now
+                tags = list(dict.fromkeys((case_obj.get("tags") or []) + [incident.id, "soc-ai"]))
+                if incident.mixedClusterWarning and "mixed-cluster" not in tags:
+                    tags.append("mixed-cluster")
+                case_obj["tags"] = tags
+                case_obj["comments"] = _capped_comments(
+                    list(case_obj.get("comments") or []),
+                    "soc-ai-agent",
+                    summary_comment,
+                    now,
+                )
+            self.indexer.update_finding_case(
+                incident.anchorFindingIndex, incident.anchorFindingId, case_obj
+            )
+            return "synced", None
+        except Exception as exc:
+            return "pending_retry", str(exc)
+
+    def sync_analyst_feedback(
+        self,
+        incident: Incident,
+        wazuh_status: str,
+        comment_text: str,
+        author: str = "analyst",
+    ) -> tuple[SyncStatus, str | None]:
+        """Reflects analyst verdict onto Wazuh Case; never throws or overwrites another incident."""
+        try:
+            existing_case = self.read_finding_case(
+                incident.anchorFindingIndex, incident.anchorFindingId
+            )
+            owner = _extract_owning_incident_id(existing_case)
+            if owner is not None and owner != incident.id:
+                return (
+                    "conflict_skipped",
+                    f"Anchor {incident.anchorFindingId} is owned by {owner}; feedback kept in soc-ai-incidents only.",
+                )
+            now = utc_now_iso()
+            case_obj = dict(existing_case or {})
+            concise = f"[{incident.id}] {comment_text}"[:350]
+            case_obj["comments"] = _capped_comments(
+                list(case_obj.get("comments") or []), author, concise, now
+            )
+            case_obj["status"] = wazuh_status
+            case_obj["updated_at"] = now
+            case_obj.setdefault("created_at", now)
+            case_obj.setdefault("title", f"[{incident.id}] {incident.title}")
+            case_obj.setdefault("user", {"name": author})
+            case_obj.setdefault("tags", [incident.id, "soc-ai"])
+            self.indexer.update_finding_case(
+                incident.anchorFindingIndex, incident.anchorFindingId, case_obj
+            )
+            return "synced", None
+        except Exception as exc:
+            return "pending_retry", str(exc)
+
+    def reconcile_pending_cases(self) -> dict[str, Any]:
+        """Retries wazuh.case reflection for all incidents marked `pending_retry` in SoT."""
+        hits = self.indexer.search(
+            self.cfg.incidents_index,
+            {"term": {"caseSyncStatus": "pending_retry"}},
+            size=200,
+        )
+        reconciled = 0
+        still_pending = 0
+        skipped = 0
+        for h in hits:
+            inc = Incident.model_validate(h["_source"])
+            verified_cnt = sum(1 for e in inc.evidence if e.verified)
+            if inc.analystDecision != "pending":
+                w_status = (
+                    "acknowledged"
+                    if inc.analystDecision == "true_positive"
+                    else "completed"
+                )
+                note = f"Analist karari: {inc.analystDecision}."
+                if inc.analystNote:
+                    note = f"{note} Not: {inc.analystNote}"
+                status, err = self.sync_analyst_feedback(inc, w_status, note)
+            else:
+                status, err = self.sync_incident_case(inc, verified_cnt)
+            inc.caseSyncStatus = status
+            inc.caseSyncError = err
+            inc.updatedAt = utc_now_iso()
+            self.indexer.index_doc(
+                self.cfg.incidents_index, inc.id, inc.model_dump(), refresh=True
+            )
+            if status == "synced":
+                reconciled += 1
+            elif status == "conflict_skipped":
+                skipped += 1
+            else:
+                still_pending += 1
+        return {
+            "checked": len(hits),
+            "reconciled": reconciled,
+            "conflictSkipped": skipped,
+            "stillPending": still_pending,
+        }
