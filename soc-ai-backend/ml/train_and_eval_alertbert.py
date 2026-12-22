@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import csv
 import datetime as dt
 import json
@@ -476,27 +477,33 @@ def _calibrate_threshold_on_train_val(
 
     best_thr = 0.12
     best_score = -1.0
-    for thr in [0.03, 0.05, 0.07, 0.09, 0.11, 0.13, 0.15, 0.18, 0.22, 0.26, 0.30]:
+    for thr in [0.005, 0.01, 0.02, 0.03, 0.05, 0.07, 0.09, 0.11, 0.13, 0.15, 0.18, 0.22, 0.26, 0.30]:
         preds = cluster_alert_embeddings(embs, ts, hosts, distance_threshold=thr)
         m = _pairwise_metrics(labels_true, preds, ab_sim)
         score = m.get("pairwise_f1", 0.0) * 0.5 + m.get("v_measure", 0.0) * 0.5
         if score > best_score:
             best_score = score
             best_thr = thr
-    print(f"  [calibration] train-val best threshold={best_thr:.2f} (combo score={best_score:.4f})")
+    print(f"  [calibration] train-val best threshold={best_thr:.3f} (combo score={best_score:.4f})")
     return best_thr
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data-dir", default="/data/ait_ads")
+    parser.add_argument("--out-dir", default="/app/models")
+    args = parser.parse_args()
+
+    torch.set_num_threads(4)
     t_start = time.time()
     random.seed(SEED)
     np.random.seed(SEED)
     torch.manual_seed(SEED)
 
-    data_dir = Path("/data/ait_ads")
+    data_dir = Path(args.data_dir)
     raw_dir = data_dir / "raw"
     labels_path = data_dir / "labels.csv"
-    out_dir = Path("/app/models")
+    out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     print("=== [1/4] Loading AIT-ADS scenarios (fast.log duplicates skipped) ===")

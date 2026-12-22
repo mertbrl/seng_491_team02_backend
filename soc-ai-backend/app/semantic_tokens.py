@@ -11,6 +11,42 @@ def _slug(value: str, fallback: str = "other") -> str:
     return cleaned[:40] if cleaned else fallback
 
 
+_SYSLOG_HOST_RE = re.compile(
+    r"^(?:[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+)([A-Za-z0-9][A-Za-z0-9_.-]*)\s+"
+)
+_BARE_HOST_PREFIX_RE = re.compile(
+    r"^([A-Za-z0-9][A-Za-z0-9_.-]*)(?=\s+[A-Za-z0-9_./-]+(?:\[\d+\])?:)"
+)
+_HOST_LIKE_RE = re.compile(
+    r"\b(?:web|mail|dns|db|app|srv|node|host|audit|cron)[-_]?\d+\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_host_from_original(original: str, host: str = "") -> str:
+    """Removes hostnames from raw log text so names like 'web-01' or 'taylorcruz-mail' cannot steer token matching."""
+    s = original[:240]
+    s = _SYSLOG_HOST_RE.sub("", s)
+    h = host.strip()
+    if h:
+        s = re.sub(
+            rf"(?<![A-Za-z0-9]){re.escape(h)}(?![A-Za-z0-9])",
+            " ",
+            s,
+            flags=re.IGNORECASE,
+        )
+    m = _BARE_HOST_PREFIX_RE.match(s)
+    if m and (
+        not h
+        or m.group(1).lower() == h.lower()
+        or "-" in m.group(1)
+        or any(c.isdigit() for c in m.group(1))
+    ):
+        s = s[m.end() :].lstrip()
+    s = _HOST_LIKE_RE.sub(" ", s)
+    return s
+
+
 def _classify_semantic_token(
     source: str,
     title: str,
@@ -20,6 +56,7 @@ def _classify_semantic_token(
     outcome: str = "",
     action: str = "",
     original: str = "",
+    host: str = "",
 ) -> str:
     """
     Maps raw alert metadata into a canonical semantic token shared between
@@ -28,7 +65,8 @@ def _classify_semantic_token(
     Does NOT use rule.mitre, raw IPs, hostnames, or absolute timestamps.
     """
     src = source.lower()
-    text = f"{title} {signature} {category} {decoder} {action} {outcome} {original[:240]}".lower()
+    cleaned_original = _strip_host_from_original(original, host=host)
+    text = f"{title} {signature} {category} {decoder} {action} {outcome} {cleaned_original}".lower()
 
     # Suricata network IDS tokens
     if src == "suricata":
@@ -132,6 +170,7 @@ def map_aitads_record_to_token(rec: dict[str, Any]) -> str:
         category=cat,
         action=str(data.get("event_type") or ""),
         original=str(rec.get("full_log") or ""),
+        host=str((rec.get("predecoder") or {}).get("hostname") or ""),
     )
 
 
@@ -146,4 +185,5 @@ def map_canonical_alert_to_token(alert: CanonicalAlert) -> str:
         outcome=alert.outcome or "",
         action=alert.action or "",
         original=alert.original,
+        host=alert.host,
     )

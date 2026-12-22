@@ -13,6 +13,7 @@ from app.case_opener import run_grouping_to_cases
 from app.config import Settings
 from app.grouper import detect_mixed_cluster, group_alerts, resolve_stable_incident_id
 from app.models import CanonicalAlert, EvidenceItem, Incident
+from app.semantic_tokens import map_aitads_record_to_token, map_canonical_alert_to_token
 from app.wazuh_adapter import WazuhAdapter
 
 
@@ -489,3 +490,68 @@ def test_grouping_to_cases_pending_retry_and_reconcile() -> None:
     assert f"[{inc['id']}]" in case_obj["comments"][0]["comment"]
     assert "Karisik kume" in case_obj["comments"][0]["comment"]
     assert "mixed-cluster" in case_obj["tags"]
+
+
+def test_semantic_token_ignores_hostname_in_log() -> None:
+    dovecot_web_host = CanonicalAlert(
+        alertId="H1",
+        sourceIndex=".ds-wazuh-findings-v5-access-management-000001",
+        timestamp="2026-12-20T11:00:10Z",
+        source="Wazuh",
+        alertTypeKey="wazuh:mail",
+        title="Dovecot IMAP login normal mail activity",
+        severity="low",
+        severityScore=0.30,
+        host="web-01",
+        agentId="001",
+        sourceIp="198.51.100.42",
+        category="email",
+        action="mail_login",
+        original="web-01 dovecot: Dovecot IMAP login normal mail activity",
+    )
+    assert map_canonical_alert_to_token(dovecot_web_host) == "wazuh:mail_activity"
+
+    clamav_mail_host = {
+        "rule": {"description": "ClamAV database update", "groups": ["clamav"]},
+        "decoder": {"name": "freshclam"},
+        "predecoder": {"hostname": "taylorcruz-mail"},
+        "location": "/var/log/clamav/freshclam.log",
+        "full_log": "Jan 14 10:00:00 taylorcruz-mail freshclam[123]: ClamAV update",
+    }
+    assert map_aitads_record_to_token(clamav_mail_host) == "wazuh:av_activity"
+
+    ssh_web_host = CanonicalAlert(
+        alertId="H2",
+        sourceIndex=".ds-wazuh-findings-v5-access-management-000001",
+        timestamp="2026-12-20T11:00:00Z",
+        source="Wazuh",
+        alertTypeKey="wazuh:ssh",
+        title="SSH authentication failure for admin",
+        severity="high",
+        severityScore=0.80,
+        host="web-01",
+        agentId="001",
+        sourceIp="198.51.100.42",
+        category="authentication",
+        action="ssh_login",
+        original="web-01 sshd: Failed password for invalid user admin",
+    )
+    assert map_canonical_alert_to_token(ssh_web_host) == "wazuh:ssh_auth_fail"
+
+    nginx_web_log = CanonicalAlert(
+        alertId="H3",
+        sourceIndex=".ds-wazuh-findings-v5-applications-000001",
+        timestamp="2026-12-20T11:01:00Z",
+        source="Wazuh",
+        alertTypeKey="wazuh:nginx",
+        title="HTTP request logged",
+        severity="low",
+        severityScore=0.30,
+        host="app-01",
+        agentId="002",
+        sourceIp="203.0.113.10",
+        category="applications",
+        action="http_request",
+        original='nginx: 203.0.113.10 - "GET /index.html HTTP/1.1" 200',
+    )
+    assert map_canonical_alert_to_token(nginx_web_log) == "wazuh:web_access"
