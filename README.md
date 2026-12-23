@@ -37,12 +37,14 @@ Ekip arkadaşlarının tek komutla kendi bilgisayarında **Wazuh 5.0.0**, canlı
 
 ## Legacy Skeleton (SRS v1.2)
 
-FastAPI service for the Group 02 explainable alert-triage system. It provides authenticated alert, incident, explanation, analyst-feedback, report, user-management, configuration and background-job APIs. Target PostgreSQL 15+ schema, roles, and Docker Compose orchestration live under `db/init/` and `docker-compose.yml`, while the running API skeleton currently stores state in SQLite (`backend/skeleton.db`). Scoring, training, evaluation and LLM explanation are documented stubs.
+FastAPI service for the Group 02 explainable alert-triage system. It provides authenticated alert, incident, explanation, analyst-feedback, report, user-management, configuration and background-job APIs. Target PostgreSQL 15+ schema, roles, and Docker Compose orchestration live under `db/init/` and `docker-compose.legacy-v1.yml`, while the running API skeleton currently stores state in SQLite (`backend/skeleton.db`). Scoring, training, evaluation and LLM explanation are documented stubs.
 
-## Run with Docker Compose (PostgreSQL 15+ + Backend)
+## Run with Docker Compose (Legacy v1: PostgreSQL 15+ + Backend)
+
+> **Not:** Aktif geliştirme ve demo ortamı için yukarıdaki **Wazuh 5.0 + SOC-AI Backend** kurulum betiklerini (`deploy/wazuh-5.0/setup-wazuh-local.*`) kullanın.
 
 ```powershell
-docker compose up -d --build
+docker compose -f docker-compose.legacy-v1.yml up -d --build
 ```
 
 This starts PostgreSQL 15 (`soc_triage_postgres`) initialized with `db/init/01_schema.sql` (15 tables + `v_latest_feedback` view) and `db/init/02_roles.sql` (4 least-privilege roles), plus the FastAPI backend on `http://localhost:8000`.

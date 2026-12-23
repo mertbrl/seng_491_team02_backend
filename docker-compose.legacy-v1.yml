@@ -1,3 +1,6 @@
+# LEGACY (SRS v1.2) — Arşivlenmiş ilk iskelet compose dosyası (PostgreSQL + eski backend).
+# Aktif SRS 2.0 Wazuh 5.0 + soc-ai-backend yığını için repo kökünden şu betiği kullanın:
+#   Windows: deploy/wazuh-5.0/setup-wazuh-local.ps1  |  macOS/Linux: deploy/wazuh-5.0/setup-wazuh-local.sh
 services:
   postgres:
     image: postgres:15-alpine
