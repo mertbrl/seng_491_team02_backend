@@ -292,6 +292,15 @@ def run_grouping_to_cases(
             )
             merged_from = list(matched_src.get("mergedFrom") or []) if matched_src else []
 
+        prior = Incident.model_validate(matched_src) if matched_src else None
+        since_investigation = 0
+        if prior and prior.investigationMode in ("llm", "rules"):
+            # Regrouping must not erase the analysis text; new members are only flagged.
+            summary = prior.summary
+            since_investigation = prior.alertsSinceInvestigation + len(
+                set(member_ids) - set(prior.memberFindingIds)
+            )
+
         verdict: Verdict = (
             matched_src.get("verdict", "needs_analyst")
             if matched_src
@@ -352,6 +361,14 @@ def run_grouping_to_cases(
             updatedAt=now,
             agentTrace=agent_trace,
             evidence=evidence,
+            investigationMode=prior.investigationMode if prior else "none",
+            investigatedAt=prior.investigatedAt if prior else None,
+            alertsSinceInvestigation=since_investigation,
+            attackIndicators=prior.attackIndicators if prior else [],
+            benignIndicators=prior.benignIndicators if prior else [],
+            missingEvidence=prior.missingEvidence if prior else [],
+            nextSteps=prior.nextSteps if prior else [],
+            baseline=prior.baseline if prior else None,
         )
 
         # Source of Truth: persist surviving incident in soc-ai-incidents BEFORE touching wazuh.case.

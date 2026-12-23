@@ -12,9 +12,9 @@ from .config import settings
 from .grouper import get_alertbert_grouper
 from .indexer_client import WazuhIndexerClient, utc_now_iso
 from .investigator import compute_summary, run_pipeline
+from .seeder import reset_demo_data, seed_demo_scenarios
 from .models import ChatRequest, FeedbackRequest, Incident
 from .normalizer import normalize_wcs_finding
-from .seeder import seed_demo_scenarios
 from .wazuh_adapter import WazuhAdapter
 
 indexer = WazuhIndexerClient(settings)
@@ -55,8 +55,11 @@ def _load_incidents(include_merged: bool = False) -> list[Incident]:
             items.append(inc)
         except Exception:
             continue
+    # Work queue: undecided first, then by what the investigation says, then by rule severity.
     items.sort(
         key=lambda i: (
+            i.analystDecision == "pending",
+            {"likely_true_positive": 2, "needs_analyst": 1}.get(i.verdict, 0),
             {"critical": 4, "high": 3, "medium": 2, "low": 1}.get(i.severity, 0),
             i.rawAlertCount,
         ),
@@ -115,7 +118,7 @@ def list_incidents(include_merged: bool = False) -> dict[str, Any]:
     if not incidents and indexer.count(settings.incidents_index) == 0:
         findings_count = indexer.count(settings.findings_pattern)
         if findings_count > 0:
-            run_pipeline(indexer, settings)
+            run_grouping_to_cases(indexer, settings, adapter=wazuh_adapter)
             incidents = _load_incidents(include_merged=include_merged)
     return {
         "summary": compute_summary(incidents).model_dump(),
@@ -247,9 +250,13 @@ def trigger_pipeline(mode: str | None = None) -> dict[str, Any]:
 
 @app.post("/api/demo/seed")
 def seed_and_run() -> dict[str, Any]:
+    """Fresh synthetic telemetry, then grouping only: no verdict exists until the agents run."""
+    removed = reset_demo_data(indexer, settings)
     seed_stats = seed_demo_scenarios(indexer)
-    pipeline_result = run_pipeline(indexer, settings)
-    return {
-        "seed": seed_stats,
-        "pipeline": pipeline_result,
-    }
+    grouping = run_grouping_to_cases(indexer, settings, adapter=wazuh_adapter)
+    return {"removed": removed, "seed": seed_stats, "grouping": grouping}
+
+
+@app.post("/api/demo/reset")
+def reset_demo() -> dict[str, Any]:
+    return reset_demo_data(indexer, settings)

@@ -3,16 +3,43 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections import Counter
 from typing import Any
 
-from .agent_tools import TOOL_SCHEMAS, AgentToolExecutor, hit_priority
+from .agent_tools import TOOL_SCHEMAS, AgentToolExecutor
 from .config import Settings
 from .indexer_client import WazuhIndexerClient, utc_now_iso
 from .llm_client import OpenAICompatibleLLMClient, extract_json_object
-from .models import AgentTraceStep, CaseStatus, EvidenceItem, Incident, Verdict
+from .models import (
+    AgentTraceStep,
+    BaselineInfo,
+    CaseStatus,
+    EvidenceItem,
+    Incident,
+    Verdict,
+)
 from .wazuh_adapter import WazuhAdapter
 
+MAX_EVIDENCE = 10
 VALID_VERDICTS = {"likely_true_positive", "likely_false_positive", "needs_analyst"}
+
+
+def _clip(text: str, limit: int) -> str:
+    """Shortens at a sentence or word end, so no text stops in the middle of a word."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    end = cut.rfind(". ")
+    if end >= limit // 2:
+        return cut[: end + 1]
+    return cut.rsplit(" ", 1)[0] + "…"
+
+
+def _str_list(value: Any, limit: int = 5) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [_clip(str(v), 260) for v in value if str(v).strip()][:limit]
 
 
 def _build_llm_client(cfg: Settings) -> OpenAICompatibleLLMClient | None:
@@ -63,9 +90,11 @@ def _is_related(doc: dict[str, Any], incident: Incident) -> bool:
         return True
     src = doc.get("_source") or {}
     host = str(((src.get("wazuh") or {}).get("agent") or {}).get("name") or "")
-    if host and host in (incident.hosts or [incident.host]):
-        return True
     ip = incident.sourceIp
+    doc_ip = str((src.get("source") or {}).get("ip") or "")
+    # Same host is not enough when the record names another source: that is someone else's activity.
+    if host and host in (incident.hosts or [incident.host]) and doc_ip in ("", ip):
+        return True
     if not ip or ip == "unknown":
         return False
     original = str((src.get("event") or {}).get("original") or "")
@@ -88,6 +117,33 @@ def _verify_candidates(
     rejected: list[str] = []
     seen_ids: set[str] = set()
 
+    def add_verified(
+        live_doc: dict[str, Any], doc_id: str, observed: dict[str, str], reason: str
+    ) -> None:
+        d_src = live_doc.get("_source") or {}
+        ev = d_src.get("event") or {}
+        rule = (d_src.get("wazuh") or {}).get("rule") or {}
+        verified.append(
+            EvidenceItem(
+                id="",
+                sourceIndex=str(live_doc.get("_index") or observed.get("sourceIndex") or ""),
+                docId=doc_id,
+                timestamp=str(d_src.get("@timestamp") or observed.get("timestamp") or incident.lastSeen),
+                source=_source_from_index_or_doc(live_doc, default=str(observed.get("source") or "Wazuh")),  # type: ignore[arg-type]
+                summary=str(
+                    ev.get("original") or rule.get("title") or reason or "Doğrulanmış kayıt"
+                )[:240],
+                verified=True,
+                link=(
+                    "member"
+                    if doc_id in incident.memberFindingIds
+                    else "source_ip"
+                    if (d_src.get("source") or {}).get("ip") or incident.sourceIp in str(ev.get("original") or "")
+                    else "host_only"
+                ),
+            )
+        )
+
     ordered_cands: list[dict[str, Any]] = list(raw_candidates)
     # Always include anchor finding as baseline reference if not already listed
     if not any(str(c.get("docId") or "") == incident.anchorFindingId for c in ordered_cands):
@@ -101,6 +157,8 @@ def _verify_candidates(
         )
 
     for cand in ordered_cands:
+        if len(verified) >= MAX_EVIDENCE:
+            break
         if not isinstance(cand, dict):
             continue
         doc_id = str(cand.get("docId") or cand.get("doc_id") or "").strip()
@@ -123,80 +181,40 @@ def _verify_candidates(
             rejected.append(doc_id)
             continue
 
-        d_src = live_doc.get("_source") or {}
-        ev = d_src.get("event") or {}
-        rule = (d_src.get("wazuh") or {}).get("rule") or {}
-        ts = str(d_src.get("@timestamp") or observed.get("timestamp") or incident.lastSeen)
-        summary = str(
-            ev.get("original")
-            or rule.get("title")
-            or cand.get("reason")
-            or observed.get("summary")
-            or "Doğrulanmış kayıt"
-        )[:180]
-        src_label = _source_from_index_or_doc(
-            live_doc, default=str(observed.get("source") or "Wazuh")
-        )
-        verified.append(
-            EvidenceItem(
-                id=f"EV-{incident.id[-4:]}-{len(verified) + 1:02d}",
-                sourceIndex=str(live_doc.get("_index") or src_index),
-                docId=doc_id,
-                timestamp=ts,
-                source=src_label,  # type: ignore[arg-type]
-                summary=summary,
-                verified=True,
-            )
-        )
+        add_verified(live_doc, doc_id, observed, str(cand.get("reason") or ""))
 
-    # Supplement with up to 3 high-signal real observed docs (plus 1 baseline sample if present)
-    # whenever Agent 2 cited fewer than 3 verified documents — still verifying every doc live!
-    if len(verified) < 3 and executor.observed_docs:
-        ranked_obs = sorted(
-            executor.observed_docs.items(),
-            key=lambda kv: hit_priority({"docId": kv[0], **kv[1]}),
-            reverse=True,
-        )
-        supplement_candidates: list[tuple[str, dict[str, str]]] = []
-        if executor.historical_baseline and int(executor.historical_baseline.get("historicalCount") or 0) > 0:
-            base_samples = executor.historical_baseline.get("samples") or []
-            for bs in base_samples[:1]:
-                bdid = str(bs.get("docId") or "")
-                if bdid and bdid in executor.observed_docs:
-                    supplement_candidates.append((bdid, executor.observed_docs[bdid]))
-        for item in ranked_obs:
-            supplement_candidates.append(item)
+    # The LLM may cite only repetitive records. Add one verified sample of every related behavior it
+    # saw but did not cite, rarest first, so the verdict cannot rest on "nothing else happened".
+    def behavior(obs: dict[str, str]) -> tuple[str, str]:
+        return (obs.get("action") or "", obs.get("outcome") or "")
 
-        for doc_id, obs in supplement_candidates:
-            if len(verified) >= 4:
+    counts = Counter(behavior(o) for o in executor.observed_docs.values())
+    covered = {
+        behavior(executor.observed_docs[e.docId])
+        for e in verified
+        if e.docId in executor.observed_docs
+    }
+    ranked = sorted(
+        executor.observed_docs.items(),
+        key=lambda kv: (counts[behavior(kv[1])], kv[1].get("timestamp") or ""),
+    )
+    # A second pass allows repeats, but only to reach a minimum of 4 samples.
+    for allow_repeat in (False, True):
+        for doc_id, obs in ranked:
+            if len(verified) >= (4 if allow_repeat else MAX_EVIDENCE):
                 break
-            if doc_id in seen_ids:
+            if doc_id in seen_ids or (behavior(obs) in covered and not allow_repeat):
+                continue
+            live_doc = adapter.verify_document(str(obs.get("sourceIndex") or ""), doc_id)
+            if not (live_doc and live_doc.get("found") and _is_related(live_doc, incident)):
                 continue
             seen_ids.add(doc_id)
-            src_index = str(obs.get("sourceIndex") or "").strip()
-            if not src_index:
-                continue
-            live_doc = adapter.verify_document(src_index, doc_id)
-            if not (live_doc and live_doc.get("found")):
-                continue
-            d_src = live_doc.get("_source") or {}
-            ev = d_src.get("event") or {}
-            rule = (d_src.get("wazuh") or {}).get("rule") or {}
-            ts = str(d_src.get("@timestamp") or obs.get("timestamp") or incident.lastSeen)
-            summary = str(ev.get("original") or rule.get("title") or obs.get("summary") or "Doğrulanmış kayıt")[:180]
-            src_label = _source_from_index_or_doc(live_doc, default=str(obs.get("source") or "Wazuh"))
-            verified.append(
-                EvidenceItem(
-                    id=f"EV-{incident.id[-4:]}-{len(verified) + 1:02d}",
-                    sourceIndex=str(live_doc.get("_index") or src_index),
-                    docId=doc_id,
-                    timestamp=ts,
-                    source=src_label,  # type: ignore[arg-type]
-                    summary=summary,
-                    verified=True,
-                )
-            )
+            covered.add(behavior(obs))
+            add_verified(live_doc, doc_id, obs, "")
 
+    verified.sort(key=lambda e: e.timestamp)
+    for n, item in enumerate(verified, start=1):
+        item.id = f"EV-{incident.id[-4:]}-{n:02d}"
     return verified, rejected
 
 
@@ -241,6 +259,7 @@ def investigate_incident_agentic(
         return _run_fallback(incident, wa, indexer, cfg, reason="LLM_BASE_URL yapılandırılmamış.")
 
     try:
+        started = time.perf_counter()
         # --- Agent 1: Investigation Coordinator ---
         t0 = time.perf_counter()
         coord_resp = client.chat(
@@ -268,7 +287,7 @@ def investigate_incident_agentic(
             agent="Investigation Coordinator",
             role="Planlama",
             tool=f"llm_plan({coord_resp.model or cfg.llm_model})",
-            finding=str(plan.get("hypothesis") or "Araştırma planı oluşturuldu.")[:350],
+            finding=_clip(str(plan.get("hypothesis") or "Araştırma planı oluşturuldu."), 500),
             durationMs=coord_ms,
             status="warning" if incident.mixedClusterWarning else "completed",
         )
@@ -284,9 +303,10 @@ def investigate_incident_agentic(
                     "Sen SOC Log Investigation Agent'ısın. Gerçek Wazuh Indexer araçlarını çağırarak "
                     "somut kanıt topla.\n" + UNTRUSTED_DATA_RULE + "Araçlar:\n"
                     "- Küme içi alarmlar için `get_incident_alerts`\n"
-                    "- Kaynak IP etkinlikleri (başarılı giriş, HTTP 200 webshell vb.) için `query_ip_events`\n"
-                    "- Küme DIŞI komşu host logları (örn. /etc/passwd okuma, eksik/karışık küme kontrolü) için `query_host_timeline`\n"
-                    "- Tekrar eden yedekleme/baseline (FP) kontrolü için `count_similar_past_events`\n"
+                    "- Kaynak IP'nin tüm etkinliği için `query_ip_events`\n"
+                    "- Küme DIŞI komşu host logları (alarm üretmemiş süreç, oturum, dosya kayıtları) için `query_host_timeline`\n"
+                    "- Aynı davranış geçmişte de var mı kontrolü için `count_similar_past_events`\n"
+                    "Kaynak IP'si farklı olan kayıtları, somut bir bağ yoksa bu olaya mal etme.\n"
                     "Her gerekli aracı aynı argümanlarla yalnızca BİR kez çağır; gereksiz tekrar yapma.\n"
                     "ASLA docId veya log uydurma; yalnızca araç çıktılarında gördüğün gerçek sourceIndex ve docId değerlerini kullan.\n"
                     "Araştırmayı bitirince yalnızca geçerli JSON döndür:\n"
@@ -303,7 +323,11 @@ def investigate_incident_agentic(
         ]
 
         log_resp = None
+        tools_left = False
         for _step in range(max_steps):
+            if _step and time.perf_counter() - started > cfg.agent_budget_sec:
+                tools_left = True
+                break
             log_resp = client.chat(
                 messages=log_messages,
                 tools=TOOL_SCHEMAS,
@@ -311,7 +335,8 @@ def investigate_incident_agentic(
                 temperature=0.1,
                 max_tokens=1600,
             )
-            if not log_resp.tool_calls:
+            tools_left = bool(log_resp.tool_calls)
+            if not tools_left:
                 break
             log_messages.append(
                 {
@@ -340,8 +365,8 @@ def investigate_incident_agentic(
                         "content": tool_out,
                     }
                 )
-        else:
-            # Exhausted max_steps while still emitting tool calls: force final synthesis without tools
+        if tools_left:
+            # Out of steps or time while still emitting tool calls: force final synthesis without tools
             log_messages.append(
                 {
                     "role": "user",
@@ -367,13 +392,20 @@ def investigate_incident_agentic(
             agent="Log Investigation Agent",
             role="Kanıt Toplama",
             tool=", ".join(unique_tools) if unique_tools else "no_tools_called",
-            finding=str(log_result.get("findings_summary") or "Log araştırması tamamlandı.")[:400],
+            finding=_clip(str(log_result.get("findings_summary") or "Log araştırması tamamlandı."), 900),
             durationMs=log_ms,
             status="completed" if unique_tools else "warning",
         )
 
         # --- Agent 3: Evidence Verification Agent (programmatic docId verification + LLM verdict) ---
         t2 = time.perf_counter()
+        agent_tools = list(executor.tools_called)
+        if executor.historical_baseline is None:
+            # The verdict rules depend on the history, so it is never left to the LLM to ask for it.
+            executor.execute(
+                "count_similar_past_events",
+                {"source_ip": incident.sourceIp, "host": incident.host},
+            )
         raw_cands = log_result.get("candidate_evidence") or []
         if not isinstance(raw_cands, list):
             raw_cands = []
@@ -389,6 +421,8 @@ def investigate_incident_agentic(
                 "source": e.source,
                 "timestamp": e.timestamp,
                 "summary": e.summary,
+                "link": e.link,
+                "beforeIncident": e.timestamp < incident.firstSeen,
             }
             for e in verified_evidence
         ]
@@ -401,20 +435,30 @@ def investigate_incident_agentic(
                         "canlı Wazuh Indexer'da doğrulanmış kanıtları ve `historicalBaseline` bilgisini "
                         "kullanarak Türkçe nihai karar üret.\n" + UNTRUSTED_DATA_RULE +
                         "Karar kuralları:\n"
-                        "- `likely_true_positive`: Yalnızca **somut kötücül saldırı, başarılı yetkisiz erişim, webshell yükleme/çalıştırma "
-                        "(örn. HTTP 200 POST), ayrıcalık yükseltme, reverse shell veya veri sızıntısı** kanıtı varsa seç.\n"
-                        "- `likely_false_positive`: Aktivite **planlı / düzenli / zararsız** bir iç sistem işlemi ise "
-                        "(örneğin `historicalBaseline.historicalCount >= 3` tekrar eden düzenli yedekleme/tarama kaydı "
-                        "varsa ve yetkisiz erişim/istismar izi yoksa). **Bir IDS/SIEM alarmının tetiklenmiş olması tek başına "
+                        "- `likely_true_positive`: Yalnızca **somut kötücül saldırı, başarılı yetkisiz erişim, sunucuda kod çalıştırma, "
+                        "ayrıcalık yükseltme, reverse shell veya veri sızıntısı** kanıtı varsa seç.\n"
+                        "- `likely_false_positive`: Aktivite **planlı / düzenli / zararsız** bir işlem veya yapılandırma hatası ise "
+                        "(örneğin `historicalBaseline` aynı davranışın birçok farklı günde tekrarlandığını gösteriyorsa "
+                        "ve yetkisiz erişim/istismar izi yoksa). `historicalBaseline.newBehaviors` boş değilse, geçmişin uzun olması "
+                        "tek başına zararsızlık kanıtı değildir: güvenilen bir kaynak da ele geçirilmiş olabilir. "
+                        "**Bir IDS/SIEM alarmının tetiklenmiş olması tek başına "
                         "True Positive değildir; planlı/zararsız bir aktiviteyi yakalayan alarm False Positive'tir.**\n"
                         "- `needs_analyst`: Kanıtlar yetersiz/çelişkiliyse, doğrulanmış belge yoksa, VEYA "
+                        "Başarılı bir giriş, öncesinde çok sayıda deneme ya da sonrasında şüpheli etkinlik yoksa tek başına "
+                        "yetkisiz erişim kanıtı değildir (kullanıcı parolasını yanlış yazmış olabilir). "
                         "`historicalCount == 0` olsa bile yalnızca birkaç başarısız giriş denemesi / düşük sinyalli TLS-DNS "
                         "anormalliği olup somut bir istismar/başarılı yetkisiz erişim/veri sızıntısı kanıtı yoksa **mutlaka `needs_analyst` seç**.\n"
                         "Reddedilen (uydurma/bulunamayan) belge varsa güven puanını düşür. "
                         "Karışık küme uyarısı varsa bunu not et. "
+                        "`link` değeri `host_only` olan kanıt yalnızca aynı makinededir ve başka bir olaya ait olabilir; onu bu olaya "
+                        "bağlamak için zaman sırası ve kullanıcı/süreç ilişkisi uymalıdır (örn. girişten önceki komut o girişin sonucu olamaz). "
+                        "Sayı verirken `alertBehaviorCounts` değerlerini kullan; `verifiedEvidence` yalnızca örnektir, tüm kayıtlar değildir. "
                         "Yalnızca geçerli JSON döndür:\n"
                         '{"verdict": "likely_true_positive" | "likely_false_positive" | "needs_analyst", '
-                        '"confidence": 0.0-0.99, "title": "...", "summary": "...", "contradictions": ["..."]}'
+                        '"confidence": 0.0-0.99, "title": "en fazla 10 kelime", "summary": "en fazla 4 cümle, analiste kararın nedenini anlat", '
+                        '"attack_indicators": ["saldırıya işaret eden somut bulgu"], "benign_indicators": ["zararsızlığa işaret eden somut bulgu"], '
+                        '"missing_evidence": ["kararı değiştirebilecek ama loglarda olmayan bilgi"], '
+                        '"next_steps": ["analistin sıradaki somut adımı"]}'
                     ),
                 },
                 {
@@ -428,6 +472,7 @@ def investigate_incident_agentic(
                                 "host": incident.host,
                                 "sourceIp": incident.sourceIp,
                                 "rawAlertCount": incident.rawAlertCount,
+                                "alertBehaviorCounts": executor.member_behavior_counts(),
                                 "mixedClusterWarning": incident.mixedClusterWarning,
                                 "mixedClusterReason": incident.mixedClusterReason,
                             },
@@ -454,16 +499,18 @@ def investigate_incident_agentic(
             confidence = 0.50
         confidence = max(0.0, min(0.99, confidence))
         # The anchor is always added as evidence, so it alone does not show that anything was checked.
-        if verified_count == 0 or not executor.tools_called:
+        if verified_count == 0 or not agent_tools:
             verdict = "needs_analyst"
             confidence = min(confidence, 0.50)
 
-        new_summary = str(ver_json.get("summary") or log_result.get("findings_summary") or incident.summary)[:600]
+        new_summary = _clip(
+            str(ver_json.get("summary") or log_result.get("findings_summary") or incident.summary), 1200
+        )
         new_title = str(ver_json.get("title") or incident.title)[:140]
         ver_ms = max(1, int((time.perf_counter() - t2) * 1000))
         ver_finding = (
             f"{verified_count} kanıt canlı Wazuh Indexer'da doğrulandı"
-            + (f", {len(rejected_doc_ids)} uydurma/bulunamayan docId reddedildi" if rejected_doc_ids else "")
+            + (f", {len(rejected_doc_ids)} uydurma, bulunamayan veya ilgisiz docId reddedildi" if rejected_doc_ids else "")
             + f". Karar: {verdict} (%{int(confidence * 100)})."
         )
         ver_step = AgentTraceStep(
@@ -484,6 +531,24 @@ def investigate_incident_agentic(
         incident.caseStatus = _preserve_existing_case_status(incident, verdict)
         incident.agentTrace = [coord_step, log_step, ver_step]
         incident.evidence = verified_evidence
+        incident.investigationMode = "llm"
+        incident.investigatedAt = now
+        incident.alertsSinceInvestigation = 0
+        incident.attackIndicators = _str_list(ver_json.get("attack_indicators"))
+        incident.benignIndicators = _str_list(ver_json.get("benign_indicators"))
+        incident.missingEvidence = _str_list(ver_json.get("missing_evidence"))
+        incident.nextSteps = _str_list(ver_json.get("next_steps"))
+        base = executor.historical_baseline
+        incident.baseline = (
+            BaselineInfo(
+                historicalCount=base["historicalCount"],
+                activeDays=base["activeDays"],
+                lookbackDays=base["lookbackDays"],
+                newBehaviors=base["newBehaviors"],
+            )
+            if base
+            else None
+        )
         incident.updatedAt = now
 
         indexer.index_doc(
@@ -498,7 +563,7 @@ def investigate_incident_agentic(
                 "mode": "llm_agentic",
                 "model": ver_resp.model or cfg.llm_model,
                 "plan": plan,
-                "toolsCalled": executor.tools_called,
+                "toolsCalled": agent_tools,
                 "verdict": incident.verdict,
                 "confidence": incident.confidence,
                 "mixedClusterWarning": incident.mixedClusterWarning,
@@ -524,7 +589,7 @@ def investigate_incident_agentic(
             "incident": incident.model_dump(),
             "mode": "llm_agentic",
             "model": ver_resp.model or cfg.llm_model,
-            "toolsCalled": executor.tools_called,
+            "toolsCalled": agent_tools,
             "verifiedEvidenceCount": verified_count,
             "rejectedHallucinatedDocIds": rejected_doc_ids,
         }
@@ -567,6 +632,8 @@ def _run_fallback(
         status="warning",
     )
     incident.evidence = ev_items
+    if incident.investigationMode != "llm":
+        incident.investigationMode = "fallback"
     # Keep an earlier real investigation; only replace a previous fallback notice.
     incident.agentTrace = [
         s for s in incident.agentTrace if s.tool != "fallback_anchor_verify"

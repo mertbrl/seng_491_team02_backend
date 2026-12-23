@@ -184,6 +184,19 @@ class WazuhIndexerClient:
         resp.raise_for_status()
         return True, resp.json()
 
+    def delete_by_ids(self, target: str, doc_ids: list[str]) -> int:
+        if not doc_ids:
+            return 0
+        resp = self.client.post(
+            f"/{target}/_delete_by_query",
+            params={"refresh": "true", "conflicts": "proceed"},
+            json={"query": {"ids": {"values": doc_ids}}},
+        )
+        if resp.status_code == 404:
+            return 0
+        resp.raise_for_status()
+        return int(resp.json().get("deleted", 0))
+
     def refresh(self, target: str) -> None:
         resp = self.client.post(f"/{target}/_refresh")
         if resp.status_code not in (200, 404):
