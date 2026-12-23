@@ -137,23 +137,17 @@ def get_incident_alerts(incident_id: str) -> dict[str, Any]:
     if not hit:
         raise HTTPException(status_code=404, detail=f"Incident not found: {incident_id}")
     inc = Incident.model_validate(hit["_source"])
+    # Members, not "same host + IP": the grouper can split one (host, IP) into several incidents.
     raw_hits = indexer.search(
         settings.findings_pattern,
-        {
-            "bool": {
-                "must": [
-                    {"term": {"wazuh.agent.name": inc.host}},
-                    {"term": {"source.ip": inc.sourceIp}},
-                ]
-            }
-        },
+        {"ids": {"values": inc.memberFindingIds}},
         size=200,
         sort=[{"@timestamp": "desc"}],
     )
     alerts = [normalize_wcs_finding(h).model_dump() for h in raw_hits]
     return {
         "incidentId": incident_id,
-        "total": len(alerts),
+        "total": len(inc.memberFindingIds),
         "alerts": alerts,
     }
 
