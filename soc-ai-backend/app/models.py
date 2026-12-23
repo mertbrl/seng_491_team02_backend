@@ -84,6 +84,8 @@ class Incident(BaseModel):
     hosts: list[str] = Field(default_factory=list)
     sourceIp: str
     topAlertTypes: list[str] = Field(default_factory=list)
+    # Counted from all member alerts by code, so they are there before any investigation.
+    quickFacts: list[str] = Field(default_factory=list)
     targetUser: str | None = None
     mitreTechniques: list[str] = Field(default_factory=list)
     firstSeen: str
@@ -115,6 +117,9 @@ class Incident(BaseModel):
     missingEvidence: list[str] = Field(default_factory=list)
     nextSteps: list[str] = Field(default_factory=list)
     baseline: BaselineInfo | None = None
+    # Written only when the analyst asks; belongs to the investigation finished at explanationFor.
+    explanation: str | None = None
+    explanationFor: str | None = None
 
     @model_validator(mode="after")
     def _mode_of_older_docs(self) -> "Incident":
@@ -143,6 +148,10 @@ class IncidentsSummary(BaseModel):
     # Incidents with both an LLM TP/FP verdict and an analyst decision, and how many agree.
     comparedCount: int = 0
     agreedCount: int = 0
+
+
+class AutomationRequest(BaseModel):
+    enabled: bool
 
 
 class FeedbackRequest(BaseModel):

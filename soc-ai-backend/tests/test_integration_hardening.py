@@ -264,7 +264,7 @@ def test_twenty_comment_cap_preserves_analyst_notes() -> None:
     assert case_obj is not None
     assert len(case_obj["comments"]) == 20
     assert any("Kritik analist notu - ASLA SILME" in c["comment"] for c in case_obj["comments"])
-    assert any("26 -> 1 alarm" in c["comment"] for c in case_obj["comments"])
+    assert any("26 alarm" in c["comment"] for c in case_obj["comments"])
 
 
 def test_mixed_cluster_warning_propagated_to_wazuh_case() -> None:

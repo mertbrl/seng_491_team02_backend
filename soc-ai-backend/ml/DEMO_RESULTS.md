@@ -25,7 +25,9 @@ Loglar sentetiktir, kararlar değildir. Model: `deepseek-ai/DeepSeek-V4-Flash`. 
 | H | Yeni adresten iki hatali, bir basarili giris; baska iz yok | medium | Analist | 0/3 |
 | I | Web shell ve User-Agent icinde prompt injection | medium | Saldırı | 3/3 |
 
-F iki incident olarak gelir: AlertBERT tek tip alarm dizisini ikiye bölüyor (bkz. `LIVE_GROUPING_RESULTS.md`).
+Bu ölçümde F iki incident olarak geliyordu. Gruplama sonradan iyileştirildi ve F artık tek incident (bkz. `LIVE_GROUPING_RESULTS.md`).
+Ölçüm yeni gruplamayla tekrarlanmadı, çünkü her koşu ücretli LLM çağrısı yapıyor. Yeni gruplamadan sonra canlıda tek deneme
+yapıldı: birleşen F olayı için `needs_analyst` çıktı, yani beklenen cevap değil.
 
 ## Sınırlar
 - Araç çıktısı ve karar talimatı bu senaryolardaki hatalara bakılarak düzeltildi (ilk koşu 6/10). Bu yüzden tablo bağımsız bir
