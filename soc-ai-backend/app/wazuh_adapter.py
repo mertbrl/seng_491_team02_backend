@@ -98,12 +98,12 @@ class WazuhAdapter:
     def ensure_indices(self) -> None:
         self.indexer.ensure_soc_indices()
 
-    def fetch_findings(self, size: int = 1000) -> list[dict[str, Any]]:
-        return self.indexer.search(
+    def fetch_findings(self, size: int | None = None) -> list[dict[str, Any]]:
+        """Newest `size` findings (default: SOC_AI_MAX_FINDINGS), oldest first."""
+        return self.indexer.search_newest(
             self.cfg.findings_pattern,
             {"match_all": {}},
-            size=size,
-            sort=[{"@timestamp": "asc"}],
+            limit=size or self.cfg.max_findings,
         )
 
     def fetch_events_by_ip(self, source_ip: str, size: int = 100) -> list[dict[str, Any]]:

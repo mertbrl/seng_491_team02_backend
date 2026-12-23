@@ -53,6 +53,11 @@ class FakeIndexer:
             results.append({"_index": idx, "_id": did, "_source": copy.deepcopy(src)})
         return results[:size]
 
+    def search_newest(self, index_pattern: str, query: dict[str, Any], limit: int, page_size: int = 1000) -> list[dict[str, Any]]:
+        hits = self.search(index_pattern, query, size=len(self.docs))
+        hits.sort(key=lambda h: str(h["_source"].get("@timestamp") or ""))
+        return hits[-limit:]
+
     def update_finding_case(self, backing_index: str, doc_id: str, case_obj: dict[str, Any]) -> dict[str, Any]:
         if self.fail_case_update:
             raise RuntimeError("Simulated Wazuh Indexer write outage")

@@ -60,6 +60,9 @@ class Settings:
         self.investigations_index: str = os.getenv(
             "SOC_AI_INVESTIGATIONS_INDEX", "soc-ai-investigations"
         )
+        # Newest N findings read per grouping run. Clustering memory grows with the square of
+        # the number of alerts per (host, sourceIp), so keep this bounded.
+        self.max_findings: int = int(os.getenv("SOC_AI_MAX_FINDINGS", "5000"))
         self.grouping_window_minutes: int = int(
             os.getenv("SOC_AI_GROUPING_WINDOW_MINUTES", "60")
         )
