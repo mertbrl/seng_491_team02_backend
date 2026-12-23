@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections import Counter
 from typing import Any, Literal
 
 from .config import Settings
@@ -12,6 +13,14 @@ SyncStatus = Literal["synced", "pending_retry", "conflict_skipped"]
 # Fixed, documented anchor priority: highest severity -> earliest timestamp -> alertId.
 ANCHOR_RULE_DOC = "severityScore desc, timestamp asc, alertId asc (skipping findings already anchored by another incident)"
 AUTO_AUTHORS = ("soc-ai-agent", "soc-ai-grouper")
+
+
+def behavior_key(src: dict[str, Any]) -> str:
+    """What was done, without who or when, so today's activity can be compared with the past."""
+    ev = src.get("event") or {}
+    port = (src.get("destination") or {}).get("port")
+    parts = [str(ev.get("action") or "unknown"), str(ev.get("outcome") or "unknown")]
+    return " / ".join(parts + ([f"port {port}"] if port is not None else []))
 
 
 def _severity_to_priority(severity: str) -> str:
@@ -213,6 +222,7 @@ class WazuhAdapter:
             sort=[{"@timestamp": "desc"}],
         )
         matches: list[dict[str, Any]] = []
+        behaviors: Counter[str] = Counter()
         for h in hits:
             src = h.get("_source") or {}
             ag_name = str(((src.get("wazuh") or {}).get("agent") or {}).get("name") or "")
@@ -225,6 +235,7 @@ class WazuhAdapter:
                 continue
             if cutoff_lo <= ev_dt <= cutoff_hi:
                 ev = src.get("event") or {}
+                behaviors[behavior_key(src)] += 1
                 matches.append(
                     {
                         "sourceIndex": str(h.get("_index") or ""),
@@ -238,6 +249,8 @@ class WazuhAdapter:
             "host": host,
             "lookbackDays": lookback_days,
             "historicalCount": len(matches),
+            "activeDays": len({m["timestamp"][:10] for m in matches}),
+            "behaviorCounts": dict(behaviors.most_common(12)),
             "samples": matches[:8],
         }
 

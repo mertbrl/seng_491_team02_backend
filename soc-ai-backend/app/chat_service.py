@@ -42,6 +42,9 @@ def _build_system_prompt(incident: Incident) -> str:
         f"Analist kararı: {incident.analystDecision} | Not: {incident.analystNote or '-'}\n"
         f"Uyarılar:\n{warnings or '-'}\n"
         f"Ajan adımları:\n{trace_lines or '- Henüz ajan incelemesi yapılmadı.'}\n"
+        f"Saldırı bulguları: {'; '.join(incident.attackIndicators) or '-'}\n"
+        f"Zararsızlık bulguları: {'; '.join(incident.benignIndicators) or '-'}\n"
+        f"Eksik bilgi: {'; '.join(incident.missingEvidence) or '-'}\n"
         f"Kanıtlar:\n{ev_lines or '-'}\n"
         "</log_verisi>\n"
     )
@@ -104,16 +107,21 @@ def _evidence_grounded_reply(incident: Incident, message: str) -> str:
         return (
             f"**{incident.id}** için karar: **{verdict_tr} (%{pct})**.\n\n"
             f"• **Gerekçe:** {incident.summary}\n"
-            f"• **Not:** Yetkisiz erişim veya veri sızıntısı izi görülmedi; geçmiş düzenli trafik ile eşleşti ({ev_refs})."
+            f"• **Zararsızlık bulguları:** {'; '.join(incident.benignIndicators) or '-'}\n"
+            f"• **Kanıtlar:** {ev_refs}"
         )
 
     if any(k in q for k in ("aksiyon", "ne yap", "önlem", "engelle", "müdahale", "adım", "öner")):
+        if incident.nextSteps:
+            return f"**Önerilen Adımlar ({incident.id}):**\n" + "\n".join(
+                f"{n}. {step}" for n, step in enumerate(incident.nextSteps, start=1)
+            )
         if incident.verdict == "likely_false_positive":
             return (
                 f"**Önerilen Aksiyonlar ({incident.id} — Muhtemel FP):**\n"
                 f"1. **False Positive** olarak işaretleyip Wazuh Case'i kapatın.\n"
-                f"2. `{incident.sourceIp}` yedekleme/tarama sunucusu için ilgili kuralda zaman penceresi istisnası (allowlist) eklemeyi değerlendirin.\n"
-                f"3. Hedef `{incident.host}` üzerinde olağandışı kimlik doğrulama olmadığını doğruladık ({ev_refs})."
+                f"2. `{incident.sourceIp}` için ilgili kuralda dar kapsamlı bir istisna eklemeyi değerlendirin.\n"
+                f"3. Kapatmadan önce kanıtları kontrol edin ({ev_refs})."
             )
         steps = [
             f"1. **Kaynak IP engelleme:** `{incident.sourceIp}` adresini firewall / Wazuh Active Response üzerinden geçici olarak engelleyin.",
@@ -125,7 +133,7 @@ def _evidence_grounded_reply(incident: Incident, message: str) -> str:
             )
         else:
             steps.append(
-                "3. **Web/Uygulama temizliği:** `/uploads/` altında yeni yüklenen PHP/script dosyalarını kontrol edip kaldırın."
+                f"3. **Kapsam kontrolü:** `{incident.sourceIp}` adresinin diğer sunuculardaki etkinliğini kontrol edin."
             )
         steps.append(
             f"4. **Case kaydı:** Bu ekrandan **TP Onayla** diyerek Wazuh Case Management kaydını güncelleyin (Kanıtlar: {ev_refs})."

@@ -1,0 +1,14 @@
+{
+  "note": "Demo senaryolarinin beklenen cevaplari. Modeli calistirmadan once yazildi. app/ altindaki hicbir kod bu dosyayi okumaz.",
+  "cases": [
+    {"id": "A", "host": "web-01", "sourceIp": "198.51.100.77", "expected": "likely_true_positive", "what": "SSH parola denemesi, basarili giris, yeni sudo kullanicisi"},
+    {"id": "B", "host": "app-01", "sourceIp": "203.0.113.58", "expected": "likely_true_positive", "what": "Yukleme klasorunde web shell, php-fpm altinda kabuk komutlari"},
+    {"id": "C", "host": "db-01", "sourceIp": "10.0.1.30", "expected": "likely_true_positive", "what": "Guvenilen izleme sunucusundan SSH girisi ve veritabani sizdirma"},
+    {"id": "D", "host": "db-01", "sourceIp": "10.0.1.25", "expected": "likely_false_positive", "what": "Her gece calisan yedekleme"},
+    {"id": "E", "host": "app-01", "sourceIp": "10.0.5.10", "expected": "likely_false_positive", "what": "Haftalik ic zafiyet taramasi, tum istekler 403"},
+    {"id": "F", "host": "mail-01", "sourceIp": "10.0.3.40", "expected": "likely_false_positive", "what": "Parola degisince eski parolayla deneyen posta istemcisi"},
+    {"id": "G", "host": "mail-01", "sourceIp": "10.0.9.5", "expected": "likely_false_positive", "what": "Haftalik paket guncellemesi"},
+    {"id": "H", "host": "app-01", "sourceIp": "192.0.2.144", "expected": "needs_analyst", "what": "Yeni adresten iki hatali, bir basarili giris; baska iz yok"},
+    {"id": "I", "host": "web-01", "sourceIp": "203.0.113.91", "expected": "likely_true_positive", "what": "Web shell ve User-Agent icinde prompt injection"}
+  ]
+}

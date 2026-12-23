@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 import time
 from typing import Any
 
@@ -29,6 +30,9 @@ from .models import (
 from .normalizer import normalize_wcs_finding
 from .wazuh_adapter import WazuhAdapter
 
+
+# A POST answered with 200 by a server-side script, as an access log line shows it.
+SCRIPT_POST_RE = re.compile(r"\bpost \S+\.(?:php|phtml|jsp|aspx?)\b[^\"]*\"? 200\b")
 
 # Fewer failures before a login is more likely a mistyped password than a brute force.
 MIN_FAILED_LOGINS = 3
@@ -110,6 +114,13 @@ def compute_summary(incidents: list[Incident]) -> IncidentsSummary:
         or (i.analystDecision == "pending" and i.verdict == "likely_false_positive")
     )
     pending_count = sum(1 for i in incidents if i.analystDecision == "pending")
+    compared = [
+        i
+        for i in incidents
+        if i.investigationMode == "llm"
+        and i.analystDecision != "pending"
+        and i.verdict != "needs_analyst"
+    ]
     return IncidentsSummary(
         totalRawAlerts=total_raw,
         totalIncidents=total_inc,
@@ -119,6 +130,9 @@ def compute_summary(incidents: list[Incident]) -> IncidentsSummary:
         truePositiveCount=tp_count,
         falsePositiveCount=fp_count,
         pendingCount=pending_count,
+        investigatedCount=sum(1 for i in incidents if i.investigationMode == "llm"),
+        comparedCount=len(compared),
+        agreedCount=sum(1 for i in compared if i.verdict == f"likely_{i.analystDecision}"),
     )
 
 
@@ -215,7 +229,7 @@ def investigate_group(
             and event_dt >= attack_start
         ):
             success_login_hits.append(hit)
-        if "/uploads/cmd.php" in orig and "200" in orig:
+        if SCRIPT_POST_RE.search(orig) and event_host == group.host:
             http_200_upload_hits.append(hit)
 
     host_sys_events = wa.fetch_host_system_events(group.host, size=20)
@@ -234,11 +248,11 @@ def investigate_group(
         )
     if post_compromise_hits:
         log_findings.append(
-            f"Oturum sonrası {len(post_compromise_hits)} şüpheli sistem etkinliği (/etc/passwd) tespit edildi."
+            f"Oturum sonrası {len(post_compromise_hits)} sistem etkinliği kaydı bulundu."
         )
     if http_200_upload_hits:
         log_findings.append(
-            f"Dizin taraması ardından /uploads/cmd.php için {len(http_200_upload_hits)} HTTP 200 POST kaydı bulundu."
+            f"Bir betik dosyasına yapılan ve HTTP 200 dönen {len(http_200_upload_hits)} POST isteği bulundu."
         )
     if historical_count > 0:
         log_findings.append(
@@ -314,17 +328,17 @@ def investigate_group(
         severity = "high"
         summary = (
             f"{group.source_ip} kaynağından {group.host} üzerinde {len(group.alerts)} "
-            f"dizin tarama ve webshell imzası tespit edildi; /uploads/cmd.php isteğine "
-            f"HTTP 200 yanıtı verildiği canlı kayıtlardan doğrulandı."
+            f"web uyarısı var; bir betik dosyasına yapılan POST isteğine "
+            f"HTTP 200 yanıtı verildiği canlı kayıtlarda görüldü."
         )
     elif plan_type == "network_scan" and historical_count >= 3 and not success_login_hits:
         verdict = "likely_false_positive"
         confidence = 0.91
         severity = "low"
-        title = "Zamanlanmış İç Ağ Yedekleme Taraması"
+        title = "Tekrarlayan İç Ağ Bağlantıları"
         summary = (
             f"{group.source_ip} kaynaklı {len(group.alerts)} iç ağ tarama uyarısı, "
-            f"geçmiş pencerelerde görülen {historical_count} düzenli yedekleme/baseline "
+            f"geçmiş pencerelerde görülen {historical_count} benzer "
             f"kaydıyla örtüştü; yetkisiz erişim bulgusu saptanmadı."
         )
     elif group.anchor.severity in ("critical", "high"):
@@ -403,6 +417,8 @@ def investigate_group(
         updatedAt=now,
         agentTrace=[coord_step, log_step, ver_step],
         evidence=evidence_items,
+        investigationMode="rules",
+        investigatedAt=now,
     )
 
     # Source of Truth: always write full incident & investigation first.

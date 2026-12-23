@@ -46,7 +46,10 @@ class Settings:
         self.llm_model: str = os.getenv(
             "LLM_MODEL", "deepseek-ai/DeepSeek-V4-Flash"
         ).strip()
-        self.llm_timeout_sec: float = float(os.getenv("LLM_TIMEOUT_SEC", "45"))
+        self.llm_timeout_sec: float = float(os.getenv("LLM_TIMEOUT_SEC", "30"))
+        # The log agent stops starting new steps after this, so a slow LLM still gets an answer
+        # back before the dashboard closes the request.
+        self.agent_budget_sec: float = float(os.getenv("AGENT_BUDGET_SEC", "60"))
         self.agent_max_steps: int = int(os.getenv("AGENT_MAX_STEPS", "5"))
         self.findings_pattern: str = os.getenv(
             "WAZUH_FINDINGS_PATTERN", "wazuh-findings-v5-*"
