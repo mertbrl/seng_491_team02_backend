@@ -71,7 +71,7 @@ $OverrideContent = @"
 services:
   wazuh.indexer:
     environment:
-      - OPENSEARCH_JAVA_OPTS=-Xms4g -Xmx4g
+      - OPENSEARCH_JAVA_OPTS=-Xms`${INDEXER_HEAP_SIZE:-4g} -Xmx`${INDEXER_HEAP_SIZE:-4g}
 
   wazuh.dashboard:
     environment:
@@ -92,12 +92,19 @@ services:
     secrets:
       - source: indexer_credentials
         target: wazuh-credentials
+    env_file:
+      - path: ${BackendUnix}/.env
+        required: false
     environment:
       - WAZUH_INDEXER_URL=https://wazuh.indexer:9200
       - WAZUH_INDEXER_USER=admin
       - WAZUH_INDEXER_VERIFY_SSL=false
 "@
 Set-Content -Path (Join-Path $SingleNodeDir "docker-compose.override.yml") -Value $OverrideContent -Encoding UTF8
+
+if (-not (Test-Path (Join-Path $SocAiBackendDir ".env"))) {
+  Write-Warning "soc-ai-backend\.env bulunamadi; LLM incelemesi kapali kalir (ornek: .env.example)."
+}
 
 Push-Location $SingleNodeDir
 try {
