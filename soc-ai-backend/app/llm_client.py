@@ -4,9 +4,17 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 import httpx
+
+
+_usage_listeners: list[Callable[[int, float], None]] = []
+
+
+def add_usage_listener(listener: Callable[[int, float], None]) -> None:
+    """Called with (tokens, cost in USD) after every answered request."""
+    _usage_listeners.append(listener)
 
 
 @dataclass
@@ -174,6 +182,9 @@ class OpenAICompatibleLLMClient:
                     for k, v in raw_usage.items()
                     if isinstance(v, (int, float))
                 }
+                for listener in _usage_listeners:
+                    # estimated_cost is only sent by some providers, e.g. DeepInfra
+                    listener(usage.get("total_tokens", 0), float(raw_usage.get("estimated_cost") or 0))
                 return LLMResponse(
                     content=content,
                     tool_calls=parsed_calls,

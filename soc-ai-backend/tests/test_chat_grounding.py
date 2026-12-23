@@ -37,8 +37,8 @@ def test_prompt_contains_trace_warning_and_verification_state() -> None:
     prompt = chat._build_system_prompt(_inc())
     assert "/etc/shadow okundu" in prompt
     assert "Kümede saldırı ve normal-benzeri tipler karışık" in prompt
-    assert "DOC-ONE (2026-12-20T10:00:00Z, doğrulandı)" in prompt
-    assert "DOC-TWO (2026-12-20T10:00:00Z, DOĞRULANMADI)" in prompt
+    assert "DOC-ONE (20.12.2026 13:00:00, doğrulandı)" in prompt
+    assert "DOC-TWO (20.12.2026 13:00:00, DOĞRULANMADI)" in prompt
 
 
 def test_log_text_is_marked_as_untrusted_data() -> None:

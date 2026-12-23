@@ -5,20 +5,24 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 
-from .agent_investigator import investigate_incident_agentic
+from .automation import AlreadyRunning, Automation
 from .case_opener import run_grouping_to_cases
 from .chat_service import answer_incident_chat
 from .config import settings
+from .explainer import explain_incident
 from .grouper import get_alertbert_grouper
 from .indexer_client import WazuhIndexerClient, utc_now_iso
+from .insights import with_insights
 from .investigator import compute_summary, run_pipeline
-from .seeder import reset_demo_data, seed_demo_scenarios
-from .models import ChatRequest, FeedbackRequest, Incident
+from .models import AutomationRequest, ChatRequest, FeedbackRequest, Incident
 from .normalizer import normalize_wcs_finding
+from .seeder import reset_demo_data, seed_demo_scenarios, seed_followup_alerts
+from .store_lock import STORE_LOCK
 from .wazuh_adapter import WazuhAdapter
 
 indexer = WazuhIndexerClient(settings)
 wazuh_adapter = WazuhAdapter(indexer, settings)
+automation = Automation(indexer, settings, wazuh_adapter)
 
 
 @asynccontextmanager
@@ -28,7 +32,9 @@ async def lifespan(_app: FastAPI):
     except Exception:
         # Indexer may still be warming up; endpoints will retry lazily.
         pass
+    automation.start()
     yield
+    automation.stop()
     indexer.close()
 
 
@@ -37,6 +43,13 @@ app = FastAPI(
     version="5.0.0",
     lifespan=lifespan,
 )
+
+
+def _get_incident(incident_id: str) -> Incident:
+    hit = indexer.get_doc(settings.incidents_index, incident_id)
+    if not hit:
+        raise HTTPException(status_code=404, detail=f"Incident not found: {incident_id}")
+    return Incident.model_validate(hit["_source"])
 
 
 def _load_incidents(include_merged: bool = False) -> list[Incident]:
@@ -118,11 +131,13 @@ def list_incidents(include_merged: bool = False) -> dict[str, Any]:
     if not incidents and indexer.count(settings.incidents_index) == 0:
         findings_count = indexer.count(settings.findings_pattern)
         if findings_count > 0:
-            run_grouping_to_cases(indexer, settings, adapter=wazuh_adapter)
+            with STORE_LOCK:
+                run_grouping_to_cases(indexer, settings, adapter=wazuh_adapter)
             incidents = _load_incidents(include_merged=include_merged)
     return {
         "summary": compute_summary(incidents).model_dump(),
-        "incidents": [i.model_dump() for i in incidents],
+        "incidents": [with_insights(i, incidents) for i in incidents],
+        "automation": automation.status(),
     }
 
 
@@ -158,14 +173,42 @@ def get_incident_alerts(incident_id: str) -> dict[str, Any]:
 @app.post("/api/incidents/{incident_id}/investigate")
 def investigate_incident(incident_id: str) -> dict[str, Any]:
     try:
-        return investigate_incident_agentic(
-            incident_id=incident_id,
-            indexer=indexer,
-            cfg=settings,
-            adapter=wazuh_adapter,
-        )
+        return automation.investigate(incident_id)
+    except AlreadyRunning as exc:
+        raise HTTPException(status_code=409, detail="Bu olay şu anda inceleniyor.") from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"Incident not found: {incident_id}") from exc
+
+
+@app.post("/api/incidents/{incident_id}/explain")
+def explain(incident_id: str) -> dict[str, Any]:
+    """Longer explanation on request. Stored, so asking again costs nothing."""
+    inc = _get_incident(incident_id)
+    if inc.investigationMode != "llm":
+        raise HTTPException(status_code=409, detail="Olay henüz AI tarafından incelenmedi.")
+    if inc.explanation and inc.explanationFor == inc.investigatedAt:
+        return {"explanation": inc.explanation, "cached": True}
+    try:
+        text = explain_incident(settings, inc)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Açıklama alınamadı: {exc}") from exc
+    with STORE_LOCK:
+        current = _get_incident(incident_id)
+        if current.investigatedAt == inc.investigatedAt:
+            current.explanation, current.explanationFor = text, inc.investigatedAt
+            indexer.index_doc(settings.incidents_index, current.id, current.model_dump(), refresh=True)
+    return {"explanation": text, "cached": False}
+
+
+@app.get("/api/automation")
+def automation_status() -> dict[str, Any]:
+    return automation.status()
+
+
+@app.post("/api/automation")
+def set_automation(payload: AutomationRequest) -> dict[str, Any]:
+    automation.set_enabled(payload.enabled)
+    return automation.status()
 
 
 @app.post("/api/incidents/{incident_id}/chat")
@@ -180,6 +223,11 @@ def chat_with_incident(incident_id: str, payload: ChatRequest) -> dict[str, Any]
 
 @app.post("/api/incidents/{incident_id}/feedback")
 def submit_feedback(incident_id: str, payload: FeedbackRequest) -> dict[str, Any]:
+    with STORE_LOCK:
+        return _store_feedback(incident_id, payload)
+
+
+def _store_feedback(incident_id: str, payload: FeedbackRequest) -> dict[str, Any]:
     hit = indexer.get_doc(settings.incidents_index, incident_id)
     if not hit:
         raise HTTPException(status_code=404, detail=f"Incident not found: {incident_id}")
@@ -200,8 +248,9 @@ def submit_feedback(incident_id: str, payload: FeedbackRequest) -> dict[str, Any
         wazuh_status = "active"
         comment_text = "Analist karari sifirlandi (yeniden inceleniyor)."
 
+    # The note explains this decision, so an undone or changed decision does not keep the old one.
+    inc.analystNote = payload.note or None
     if payload.note:
-        inc.analystNote = payload.note
         comment_text = f"{comment_text} Not: {payload.note}"
     inc.updatedAt = utc_now_iso()
 
@@ -233,30 +282,42 @@ def submit_feedback(incident_id: str, payload: FeedbackRequest) -> dict[str, Any
 
 @app.post("/api/grouping/run")
 def trigger_grouping_to_cases(mode: str | None = None) -> dict[str, Any]:
-    return run_grouping_to_cases(
-        indexer, settings, grouper_mode=mode, adapter=wazuh_adapter
-    )
+    with STORE_LOCK:
+        return run_grouping_to_cases(
+            indexer, settings, grouper_mode=mode, adapter=wazuh_adapter
+        )
 
 
 @app.post("/api/cases/reconcile")
 def reconcile_cases() -> dict[str, Any]:
-    return wazuh_adapter.reconcile_pending_cases()
+    with STORE_LOCK:
+        return wazuh_adapter.reconcile_pending_cases()
 
 
 @app.post("/api/pipeline/run")
 def trigger_pipeline(mode: str | None = None) -> dict[str, Any]:
-    return run_pipeline(indexer, settings, grouper_mode=mode)
+    with STORE_LOCK:
+        return run_pipeline(indexer, settings, grouper_mode=mode)
 
 
 @app.post("/api/demo/seed")
 def seed_and_run() -> dict[str, Any]:
     """Fresh synthetic telemetry, then grouping only: no verdict exists until the agents run."""
-    removed = reset_demo_data(indexer, settings)
-    seed_stats = seed_demo_scenarios(indexer)
-    grouping = run_grouping_to_cases(indexer, settings, adapter=wazuh_adapter)
+    with STORE_LOCK:
+        removed = reset_demo_data(indexer, settings)
+        seed_stats = seed_demo_scenarios(indexer)
+        grouping = run_grouping_to_cases(indexer, settings, adapter=wazuh_adapter)
     return {"removed": removed, "seed": seed_stats, "grouping": grouping}
+
+
+@app.post("/api/demo/new-alerts")
+def new_demo_alerts() -> dict[str, Any]:
+    """Six synthetic alerts arriving now. The background worker groups and investigates them."""
+    with STORE_LOCK:
+        return seed_followup_alerts(indexer)
 
 
 @app.post("/api/demo/reset")
 def reset_demo() -> dict[str, Any]:
-    return reset_demo_data(indexer, settings)
+    with STORE_LOCK:
+        return reset_demo_data(indexer, settings)

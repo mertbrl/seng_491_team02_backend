@@ -51,6 +51,13 @@ class Settings:
         # back before the dashboard closes the request.
         self.agent_budget_sec: float = float(os.getenv("AGENT_BUDGET_SEC", "60"))
         self.agent_max_steps: int = int(os.getenv("AGENT_MAX_STEPS", "5"))
+        # Background work. Every automatic investigation costs about 4-6 LLM calls.
+        self.auto_investigate: bool = (
+            os.getenv("AUTO_INVESTIGATE", "true").lower() in ("1", "true", "yes")
+        )
+        self.auto_daily_limit: int = int(os.getenv("AUTO_DAILY_LIMIT", "30"))
+        self.auto_poll_sec: float = float(os.getenv("AUTO_POLL_SEC", "10"))
+        self.auto_reinvestigate_sec: float = float(os.getenv("AUTO_REINVESTIGATE_SEC", "600"))
         self.findings_pattern: str = os.getenv(
             "WAZUH_FINDINGS_PATTERN", "wazuh-findings-v5-*"
         )

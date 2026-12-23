@@ -15,6 +15,19 @@ ANCHOR_RULE_DOC = "severityScore desc, timestamp asc, alertId asc (skipping find
 AUTO_AUTHORS = ("soc-ai-agent", "soc-ai-grouper")
 
 
+# Shown on Wazuh's own Case management page.
+VERDICT_TEXT = {
+    "likely_true_positive": "Muhtemel saldiri",
+    "likely_false_positive": "Muhtemel yanlis alarm",
+    "needs_analyst": "Belirsiz, analist karari gerekli",
+}
+VERDICT_TAG = {
+    "likely_true_positive": "ai-saldiri",
+    "likely_false_positive": "ai-yanlis-alarm",
+    "needs_analyst": "ai-belirsiz",
+}
+
+
 def behavior_key(src: dict[str, Any]) -> str:
     """What was done, without who or when, so today's activity can be compared with the past."""
     ev = src.get("event") or {}
@@ -579,12 +592,15 @@ class WazuhAdapter:
         incident: Incident,
         verified_count: int,
     ) -> str:
-        msg = (
-            f"[{incident.id}] Karar: {incident.verdict} (%{int(incident.confidence * 100)}). "
-            f"Grup: {incident.rawAlertCount} -> 1 alarm. "
-            f"Kanit: {verified_count}/{len(incident.evidence)}. "
-            f"Detay: soc-ai-investigations/{incident.id}-latest"
-        )
+        if incident.investigationMode != "llm":
+            msg = f"[{incident.id}] {incident.rawAlertCount} alarm. AI incelemesi yapilamadi; karar analistte."
+        else:
+            msg = (
+                f"[{incident.id}] AI degerlendirmesi: {VERDICT_TEXT[incident.verdict]} "
+                f"(%{int(incident.confidence * 100)}), {verified_count} kanit dogrulandi, {incident.rawAlertCount} alarm. {incident.summary}"
+            )
+            if len(msg) > 330:
+                msg = msg[:330].rsplit(" ", 1)[0] + "..."
         if incident.mixedClusterWarning:
             msg = f"{msg} | UYARI: Karisik kume ({incident.mixedClusterReason or 'coklu alarm tipi'})."
         return msg
@@ -633,7 +649,10 @@ class WazuhAdapter:
             else:
                 existing_comments = list(existing_case.get("comments") or [])
                 existing_tags = list(existing_case.get("tags") or [])
-                tags = list(dict.fromkeys(existing_tags + [incident.id, "soc-ai"]))
+                tags = [t for t in existing_tags if t not in VERDICT_TAG.values()]
+                tags = list(dict.fromkeys(tags + [incident.id, "soc-ai"]))
+                if incident.investigationMode == "llm":
+                    tags.append(VERDICT_TAG[incident.verdict])
                 if incident.mixedClusterWarning and "mixed-cluster" not in tags:
                     tags.append("mixed-cluster")
                 latest_agent = self._latest_auto_comment(
@@ -647,6 +666,7 @@ class WazuhAdapter:
                 ):
                     return "synced", None
                 case_obj = dict(existing_case)
+                case_obj["title"] = f"[{incident.id}] {incident.title}"
                 case_obj["status"] = wazuh_status
                 case_obj["updated_at"] = now
                 case_obj["tags"] = tags

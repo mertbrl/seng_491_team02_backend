@@ -14,6 +14,7 @@ from .grouper import (
     with_older_members,
 )
 from .indexer_client import WazuhIndexerClient, utc_now_iso
+from .insights import quick_facts
 from .models import (
     AgentTraceStep,
     AnalystDecision,
@@ -339,6 +340,7 @@ def run_grouping_to_cases(
             hosts=hosts,
             sourceIp=grp.source_ip,
             topAlertTypes=top_types,
+            quickFacts=quick_facts(grp.alerts),
             targetUser=target_user,
             mitreTechniques=mitre_techniques,
             firstSeen=first_seen,
@@ -369,6 +371,8 @@ def run_grouping_to_cases(
             missingEvidence=prior.missingEvidence if prior else [],
             nextSteps=prior.nextSteps if prior else [],
             baseline=prior.baseline if prior else None,
+            explanation=prior.explanation if prior else None,
+            explanationFor=prior.explanationFor if prior else None,
         )
 
         # Source of Truth: persist surviving incident in soc-ai-incidents BEFORE touching wazuh.case.

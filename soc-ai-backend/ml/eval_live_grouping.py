@@ -1,23 +1,26 @@
-"""Canlı gruplama kodunu (app.grouper.group_alerts) olay bazlı AIT-ADS etiketleriyle ölçer.
+"""Canlı gruplama kodunu (app.grouper.group_alerts) ham AIT-ADS alarmları ve olay bazlı etiketlerle ölçer.
 
-`train_and_eval_alertbert.py` modeli tek başına ölçer. Canlı sistem ise alarmları önce (host, sourceIp)
-kutularına ayırıyor ve eşiği `thr + 0.03` olarak kullanıyor. Bu betik doğrudan canlı fonksiyonu çağırır.
+`train_and_eval_alertbert.py` modeli tek başına ölçer; bu betik doğrudan canlı fonksiyonu çağırır. LLM kullanılmaz.
 
-Veri: https://github.com/ait-aecid/alert-data-set -> alerts_csv/alerts_csv.zip (repoya eklenmez)
-    python ml/eval_live_grouping.py --csv-dir <alerts_csv klasörü>
+Veri önce `prepare_ait_raw.py` ile hazırlanır (kaynak IP + ham log + etiket):
+    python ml/eval_live_grouping.py --data-dir <hazırlanan klasör>
 
-Sınırlar: CSV'de saldırganın kaynak IP'si yok (`ip` sütunu ajanın adresi). Bu yüzden kutular yalnızca host'a
-göre oluşur. `dnsteal` günlere yayıldığı için kapsam dışı. AMiner alarmları canlı sistemde olmadığı için atılır.
+İki F1 verilir:
+- `f1`: içinde en az bir saldırı alarmı olan çiftler sayılır. Zararsız alarmların hangisinin hangisiyle aynı olaya
+  ait olduğu veride etiketli değildir, bu yüzden iki zararsız alarmın birlikte durması ne doğru ne yanlış sayılır.
+- `f1_strict`: iki zararsız alarmın aynı grupta olmasını da hata sayar.
+
+`dnsteal` günlere yayıldığı için kapsam dışıdır.
 """
 
 from __future__ import annotations
 
 import argparse
-import csv
 import datetime as dt
 import json
 import sys
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from itertools import combinations
 from math import comb
 from pathlib import Path
@@ -26,70 +29,65 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from app.grouper import detect_mixed_cluster, group_alerts, map_canonical_alert_to_token  # noqa: E402
-from app.models import CanonicalAlert  # noqa: E402
+from app.insights import related_incidents  # noqa: E402
+from app.models import CanonicalAlert, Incident  # noqa: E402
 
 TRAINED_ON = {"fox", "harrison", "russellmitchell", "santos", "shaw", "wardbeck"}
 PRIV_ESC = {"attacker_change_user", "escalated_sudo_command"}
-MARGIN_SEC = 1800
 
 
 def load(path: Path) -> tuple[list[CanonicalAlert], dict[str, str]]:
-    """Saldırı zincirinin 30 dk öncesi ile 30 dk sonrası; aynı saniye + host + imza tekrarları tek alarm."""
-    rows = []
-    with path.open(encoding="utf-8", newline="") as f:
-        for r in csv.DictReader(f):
-            # "IDS event.", Suricata alarmının fast.log üzerinden gelen kopyasıdır.
-            if r["name"].startswith("AMiner") or r["name"] == "Wazuh: IDS event.":
-                continue
-            rows.append((int(float(r["time"])), r["name"], r["host"], r["event_label"]))
-    attack = [t for t, _, _, lab in rows if lab not in ("-", "dnsteal")]
-    lo, hi = min(attack) - MARGIN_SEC, max(attack) + MARGIN_SEC
-    alerts, truth, seen = [], {}, set()
-    for t, name, host, lab in sorted(rows):
-        if not lo <= t <= hi or lab == "dnsteal" or (t, name, host) in seen:
+    alerts, truth = [], {}
+    for r in json.loads(path.read_text(encoding="utf-8")):
+        if r["label"] == "dnsteal":
             continue
-        seen.add((t, name, host))
-        source, _, title = name.partition(": ")
+        source, _, title = r["name"].partition(": ")
         aid = f"a{len(alerts):06d}"
         alerts.append(
             CanonicalAlert(
                 alertId=aid,
                 sourceIndex="ait-ads",
-                timestamp=dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                timestamp=dt.datetime.fromtimestamp(r["t"], dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 source="Suricata" if source == "Suricata" else "Wazuh",
                 alertTypeKey=title,
                 title=title.removeprefix("Alert - "),
                 severity="medium",
                 severityScore=0.5,
-                host=host,
-                agentId=host,
-                sourceIp="unknown",
+                host=r["host"],
+                agentId=r["host"],
+                sourceIp=r["src"] or "unknown",
+                destIp=r["dst"] or None,
+                user=r["user"] or None,
+                category=r["category"],
+                action=r["action"],
+                original=r["log"],
             )
         )
-        truth[aid] = lab
+        truth[aid] = r["label"]
     return alerts, truth
 
 
-def host_gap_groups(alerts: list[CanonicalAlert], gap_sec: int = 900) -> list[list[CanonicalAlert]]:
-    """Karşılaştırma için en basit yöntem: aynı host, iki alarm arası en fazla `gap_sec`."""
+def entity_gap_groups(alerts: list[CanonicalAlert], gap_sec: int) -> list[list[CanonicalAlert]]:
+    """Modelsiz karşılaştırma: aynı host + kaynak IP, iki alarm arası en fazla `gap_sec`."""
     groups: list[list[CanonicalAlert]] = []
-    last: dict[str, tuple[float, int]] = {}
+    last: dict[tuple[str, str], tuple[float, int]] = {}
     for a in alerts:
+        key = (a.host, a.sourceIp)
         t = dt.datetime.fromisoformat(a.timestamp.replace("Z", "+00:00")).timestamp()
-        if a.host in last and t - last[a.host][0] <= gap_sec:
-            gi = last[a.host][1]
+        if key in last and t - last[key][0] <= gap_sec:
+            gi = last[key][1]
             groups[gi].append(a)
         else:
             gi = len(groups)
             groups.append([a])
-        last[a.host] = (t, gi)
+        last[key] = (t, gi)
     return groups
 
 
 def stability(alerts: list[CanonicalAlert], mode: str, model_dir: Path, drop: int = 64) -> float:
     """
     En eski `drop` alarm okunmadığında aynı grupta kalan alarm çiftlerinin oranı (Jaccard).
-    AlertBERT 128'lik sabit parçalarla çalıştığı için parça sınırları kayınca gruplar değişebilir.
+    Sabit parçalara bölen bir yöntemde parça sınırları kayınca gruplar değişebilir.
     """
     kept = {a.alertId for a in alerts[drop:]}
 
@@ -104,15 +102,16 @@ def stability(alerts: list[CanonicalAlert], mode: str, model_dir: Path, drop: in
 
 
 def score(groups: list[list[CanonicalAlert]], truth: dict[str, str]) -> dict:
-    """Bir saldırı zinciri = bir incident. Etiketsiz alarmların her biri kendi başına sayılır."""
+    """Bir saldırı zinciri = bir incident."""
     n_attack = sum(1 for v in truth.values() if v != "-")
-    tp = same_pred = benign_mixed = with_attack = flagged = 0
+    tp = touching = same_pred = benign_mixed = with_attack = flagged = 0
     biggest = 0
     recon_groups, priv_groups = set(), set()
     for gi, g in enumerate(groups):
         labels = Counter(truth[a.alertId] for a in g)
         k = len(g) - labels["-"]
         tp += comb(k, 2)
+        touching += comb(k, 2) + k * labels["-"]
         same_pred += comb(len(g), 2)
         if k:
             with_attack += 1
@@ -123,7 +122,8 @@ def score(groups: list[list[CanonicalAlert]], truth: dict[str, str]) -> dict:
             priv_groups.add(gi)
         if labels.keys() - PRIV_ESC - {"-"}:
             recon_groups.add(gi)
-    p = tp / same_pred if same_pred else 1.0
+    p = tp / touching if touching else 1.0
+    strict = tp / same_pred if same_pred else 1.0
     r = tp / comb(n_attack, 2)
     return {
         "groups": len(groups),
@@ -133,55 +133,95 @@ def score(groups: list[list[CanonicalAlert]], truth: dict[str, str]) -> dict:
         "precision": round(p, 3),
         "recall": round(r, 3),
         "f1": round(2 * p * r / (p + r), 3) if p + r else 0.0,
+        "f1_strict": round(2 * strict * r / (strict + r), 3) if strict + r else 0.0,
         "priv_esc_linked_to_recon": bool(priv_groups & recon_groups),
         "mixed_warning_on_attack_groups": f"{flagged}/{with_attack}",
     }
 
 
+def chain_view(groups: list, truth: dict[str, str]) -> dict:
+    """Analist en büyük saldırı olayını açınca, o olay + "ilişkili olaylar" listesi zincirin ne kadarını gösteriyor?"""
+    incidents = [
+        Incident.model_construct(
+            id=str(i), title="", host=g.host, sourceIp=g.source_ip, mergedInto=None,
+            firstSeen=g.first_seen, lastSeen=g.last_seen,
+            targetUser=next((a.user for a in g.alerts if a.user), None),
+        )
+        for i, g in enumerate(groups)
+    ]
+    labels = [Counter(truth[a.alertId] for a in g.alerts) for g in groups]
+    attack = [sum(c.values()) - c["-"] for c in labels]
+    main = max(range(len(groups)), key=attack.__getitem__)
+    shown = {main} | {int(r["id"]) for r in related_incidents(incidents[main], incidents)}
+    return {
+        "attack_alerts_shown": round(sum(attack[i] for i in shown) / sum(attack), 3),
+        "priv_esc_shown": any(labels[i].keys() & PRIV_ESC for i in shown),
+        "listed": len(shown) - 1,
+    }
+
+
+def evaluate(path: Path, model_dir: Path) -> tuple[str, dict]:
+    vocab = set(json.loads((model_dir / "alertbert_vocab.json").read_text())["itos"])
+    scenario = path.stem
+    alerts, truth = load(path)
+    unknown = Counter(t for a in alerts if (t := map_canonical_alert_to_token(a)) not in vocab)
+    grouped = {
+        mode: group_alerts(alerts, mode=mode, model_dir=model_dir)
+        for mode in ("alertbert", "histogram", "baseline")
+    }
+    methods = {mode: [g.alerts for g in gs] for mode, gs in grouped.items()}
+    methods["entity_gap_2min"] = entity_gap_groups(alerts, 120)
+    methods["entity_gap_30min"] = entity_gap_groups(alerts, 1800)
+    return scenario, {
+        "seen_in_training": scenario in TRAINED_ON,
+        "alerts": len(alerts),
+        "attack_alerts": sum(1 for v in truth.values() if v != "-"),
+        "unknown_token_alerts": dict(unknown),
+        "methods": {m: score(g, truth) for m, g in methods.items()},
+        "chain_view": chain_view(grouped["alertbert"], truth),
+        # Çift sayısı karesel büyüdüğü için yalnızca küçük senaryolarda ölçülür.
+        "stability": {m: stability(alerts, m, model_dir) for m in ("alertbert", "histogram")}
+        if len(alerts) < 1000
+        else None,
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--csv-dir", type=Path, required=True)
+    ap.add_argument("--data-dir", type=Path, required=True)
     ap.add_argument("--model-dir", type=Path, default=ROOT / "models")
     ap.add_argument("--out", type=Path, default=ROOT / "models" / "live_grouping_eval.json")
     args = ap.parse_args()
-    vocab = set(json.loads((args.model_dir / "alertbert_vocab.json").read_text())["itos"])
 
     report: dict[str, dict] = {}
-    for path in sorted(args.csv_dir.glob("*_alerts.txt")):
-        scenario = path.name.removesuffix("_alerts.txt")
-        alerts, truth = load(path)
-        unknown = Counter(t for a in alerts if (t := map_canonical_alert_to_token(a)) not in vocab)
-        methods = {
-            mode: [g.alerts for g in group_alerts(alerts, mode=mode, model_dir=args.model_dir)]
-            for mode in ("alertbert", "histogram", "baseline")
-        }
-        methods["host_gap_15min"] = host_gap_groups(alerts)
-        report[scenario] = {
-            "seen_in_training": scenario in TRAINED_ON,
-            "alerts": len(alerts),
-            "attack_alerts": sum(1 for v in truth.values() if v != "-"),
-            "unknown_token_alerts": dict(unknown),
-            "methods": {m: score(g, truth) for m, g in methods.items()},
-            # Çift sayısı karesel büyüdüğü için yalnızca küçük senaryolarda ölçülür.
-            "stability": {m: stability(alerts, m, args.model_dir) for m in ("alertbert", "histogram")}
-            if len(alerts) < 1000
-            else None,
-        }
-        print(f"\n{scenario}: {len(alerts)} alarm, {report[scenario]['attack_alerts']} saldırı, UNK={sum(unknown.values())}")
-        for m, s in report[scenario]["methods"].items():
+    paths = sorted(args.data_dir.glob("*.json"))
+    with ProcessPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(evaluate, paths, [args.model_dir] * len(paths)))
+    for scenario, row in results:
+        report[scenario] = row
+        print(f"\n{scenario}: {row['alerts']} alarm, {row['attack_alerts']} saldırı")
+        for m, s in row["methods"].items():
             print(f"  {m:15s} {s}")
+        print(f"  analistin gördüğü zincir: {row['chain_view']}")
+        if row["stability"]:
+            print(f"  kararlılık (ilk 64 alarm okunmazsa): {row['stability']}")
 
-        if report[scenario]["stability"]:
-            print(f"  kararlılık (ilk 64 alarm okunmazsa): {report[scenario]['stability']}")
-
-    print("\nOrtalama")
-    means = {}
-    for m in next(iter(report.values()))["methods"]:
-        rows = [r["methods"][m] for r in report.values()]
-        means[m] = {k: round(sum(r[k] for r in rows) / len(rows), 3)
-                    for k in ("groups", "attack_groups", "benign_in_attack_groups", "largest_group_attack_share", "precision", "recall", "f1")}
-        means[m]["priv_esc_linked"] = f"{sum(r['priv_esc_linked_to_recon'] for r in rows)}/{len(rows)}"
-        print(f"  {m:15s} {means[m]}")
+    means: dict[str, dict] = {}
+    for part, rows_ in {
+        "all": list(report.values()),
+        "training": [r for r in report.values() if r["seen_in_training"]],
+        "unseen": [r for r in report.values() if not r["seen_in_training"]],
+    }.items():
+        print(f"\nOrtalama: {part} ({len(rows_)} senaryo)")
+        means[part] = {}
+        for m in rows_[0]["methods"]:
+            rows = [r["methods"][m] for r in rows_]
+            means[part][m] = {
+                k: round(sum(r[k] for r in rows) / len(rows), 3)
+                for k in ("f1", "f1_strict", "precision", "recall", "largest_group_attack_share",
+                          "groups", "attack_groups", "benign_in_attack_groups")
+            }
+            print(f"  {m:17s} {means[part][m]}")
     args.out.write_text(json.dumps({"mean": means, "scenarios": report}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 

@@ -127,7 +127,7 @@ class BenchmarkIndexer:
         sort: Any = None,
     ) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        for (idx, did), src in self.docs.items():
+        for (idx, did), src in list(self.docs.items()):  # a copy: agents may run in parallel
             if not self._match_index(idx, index_pattern):
                 continue
             if self._matches(did, src, query):

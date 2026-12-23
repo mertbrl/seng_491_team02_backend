@@ -18,9 +18,17 @@ from .models import (
     Incident,
     Verdict,
 )
+from .insights import past_decisions
+from .store_lock import STORE_LOCK
 from .wazuh_adapter import WazuhAdapter
 
 MAX_EVIDENCE = 10
+
+
+class IncidentChanged(KeyError):
+    """The incident was removed or replaced while it was being investigated."""
+
+
 VALID_VERDICTS = {"likely_true_positive", "likely_false_positive", "needs_analyst"}
 
 
@@ -258,6 +266,7 @@ def investigate_incident_agentic(
     if client is None:
         return _run_fallback(incident, wa, indexer, cfg, reason="LLM_BASE_URL yapılandırılmamış.")
 
+    locked = False
     try:
         started = time.perf_counter()
         # --- Agent 1: Investigation Coordinator ---
@@ -426,6 +435,21 @@ def investigate_incident_agentic(
             }
             for e in verified_evidence
         ]
+        # Sent only when there are any, so incidents without history are judged exactly as before.
+        past = past_decisions(
+            incident,
+            [
+                Incident.model_validate(h["_source"])
+                for h in indexer.search(cfg.incidents_index, {"match_all": {}}, size=500)
+            ],
+        )
+        past_rule = (
+            "`pastAnalystDecisions`, analistin aynı kaynak ve alarm türü için daha önce verdiği kararlardır. Güçlü bir "
+            "ipucudur ama kanıtın yerine geçmez: bu olayda yeni bir davranış veya istismar izi varsa geçmiş yanlış alarm "
+            "kararına dayanma.\n"
+            if past
+            else ""
+        )
         ver_resp = client.chat(
             messages=[
                 {
@@ -433,7 +457,7 @@ def investigate_incident_agentic(
                     "content": (
                         "Sen SOC Evidence Verification Agent'ısın. Yalnızca aşağıda programatik olarak "
                         "canlı Wazuh Indexer'da doğrulanmış kanıtları ve `historicalBaseline` bilgisini "
-                        "kullanarak Türkçe nihai karar üret.\n" + UNTRUSTED_DATA_RULE +
+                        "kullanarak Türkçe nihai karar üret.\n" + UNTRUSTED_DATA_RULE + past_rule +
                         "Karar kuralları:\n"
                         "- `likely_true_positive`: Yalnızca **somut kötücül saldırı, başarılı yetkisiz erişim, sunucuda kod çalıştırma, "
                         "ayrıcalık yükseltme, reverse shell veya veri sızıntısı** kanıtı varsa seç.\n"
@@ -453,6 +477,8 @@ def investigate_incident_agentic(
                         "`link` değeri `host_only` olan kanıt yalnızca aynı makinededir ve başka bir olaya ait olabilir; onu bu olaya "
                         "bağlamak için zaman sırası ve kullanıcı/süreç ilişkisi uymalıdır (örn. girişten önceki komut o girişin sonucu olamaz). "
                         "Sayı verirken `alertBehaviorCounts` değerlerini kullan; `verifiedEvidence` yalnızca örnektir, tüm kayıtlar değildir. "
+                        "`quickFacts` tüm alarmlardan kodla hesaplanmıştır. Düzenli aralık otomatik bir işlemi gösterir; zararlı "
+                        "yazılımlar da düzenli bağlanabildiği için tek başına zararsızlık kanıtı değildir. "
                         "Yalnızca geçerli JSON döndür:\n"
                         '{"verdict": "likely_true_positive" | "likely_false_positive" | "needs_analyst", '
                         '"confidence": 0.0-0.99, "title": "en fazla 10 kelime", "summary": "en fazla 4 cümle, analiste kararın nedenini anlat", '
@@ -473,6 +499,7 @@ def investigate_incident_agentic(
                                 "sourceIp": incident.sourceIp,
                                 "rawAlertCount": incident.rawAlertCount,
                                 "alertBehaviorCounts": executor.member_behavior_counts(),
+                                "quickFacts": incident.quickFacts,
                                 "mixedClusterWarning": incident.mixedClusterWarning,
                                 "mixedClusterReason": incident.mixedClusterReason,
                             },
@@ -480,6 +507,7 @@ def investigate_incident_agentic(
                             "attackIndicators": log_result.get("attack_indicators") or [],
                             "benignIndicators": log_result.get("benign_indicators") or [],
                             "historicalBaseline": executor.historical_baseline,
+                            **({"pastAnalystDecisions": past} if past else {}),
                             "verifiedEvidence": ev_summary_for_llm,
                             "rejectedHallucinatedDocIds": rejected_doc_ids,
                         },
@@ -522,8 +550,16 @@ def investigate_incident_agentic(
             status="warning" if (rejected_doc_ids or verified_count == 0) else "completed",
         )
 
-        # Update incident while preserving analyst decisions, notes, and merge state
+        # The run took a while: the analyst may have decided and new alerts may have joined. Write
+        # the findings onto the current document instead of the copy read at the start.
+        STORE_LOCK.acquire()
+        locked = True
         now = utc_now_iso()
+        seen_members = set(incident.memberFindingIds)
+        current = indexer.get_doc(cfg.incidents_index, incident_id)
+        if not current or not seen_members & set(current["_source"].get("memberFindingIds") or []):
+            raise IncidentChanged(incident_id)
+        incident = Incident.model_validate(current["_source"])
         incident.title = new_title
         incident.summary = new_summary
         incident.verdict = verdict
@@ -533,7 +569,7 @@ def investigate_incident_agentic(
         incident.evidence = verified_evidence
         incident.investigationMode = "llm"
         incident.investigatedAt = now
-        incident.alertsSinceInvestigation = 0
+        incident.alertsSinceInvestigation = len(set(incident.memberFindingIds) - seen_members)
         incident.attackIndicators = _str_list(ver_json.get("attack_indicators"))
         incident.benignIndicators = _str_list(ver_json.get("benign_indicators"))
         incident.missingEvidence = _str_list(ver_json.get("missing_evidence"))
@@ -593,8 +629,19 @@ def investigate_incident_agentic(
             "verifiedEvidenceCount": verified_count,
             "rejectedHallucinatedDocIds": rejected_doc_ids,
         }
+    except IncidentChanged:
+        raise
     except Exception as exc:
-        return _run_fallback(incident, wa, indexer, cfg, reason=str(exc))
+        with STORE_LOCK:
+            current = indexer.get_doc(cfg.incidents_index, incident_id)
+            if not current:
+                raise IncidentChanged(incident_id) from exc
+            return _run_fallback(
+                Incident.model_validate(current["_source"]), wa, indexer, cfg, reason=str(exc)
+            )
+    finally:
+        if locked:
+            STORE_LOCK.release()
 
 
 def _run_fallback(

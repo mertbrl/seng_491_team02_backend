@@ -280,6 +280,53 @@ def group_alerts_baseline(alerts: list[CanonicalAlert]) -> list[AlertGroup]:
     return groups
 
 
+# Chosen on the six AIT-ADS training scenarios only; see ml/LIVE_GROUPING_RESULTS.md.
+CONTEXT_RADIUS = 32
+SMOOTH_RADIUS = 3
+LIVE_TIME_WEIGHT = 0.16
+LIVE_DISTANCE_THRESHOLD = 0.08
+MAX_GAP_SEC = 1800.0
+SAME_SOURCE_GAP_SEC = 120.0
+
+
+def join_continued_repetition(
+    labels: np.ndarray, tokens: list[str], timestamps: np.ndarray
+) -> np.ndarray:
+    """
+    Average linkage cuts a slow, steady repetition (one failure every few minutes) by its total
+    length. Joins neighboring clusters that hold one and the same alert type without a long pause.
+    """
+    out = labels.copy()
+    order = sorted(set(labels.tolist()), key=lambda c: timestamps[labels == c].min())
+    for prev, cur in zip(order, order[1:]):
+        a, b = labels == prev, labels == cur
+        kinds = {tokens[i] for i in np.flatnonzero(a | b)}
+        if len(kinds) == 1 and timestamps[b].min() - timestamps[a].max() <= MAX_GAP_SEC:
+            out[out == cur] = out[a][0]
+    return out
+
+
+def join_same_source_activity(
+    labels: np.ndarray, timestamps: np.ndarray, gap_sec: float = SAME_SOURCE_GAP_SEC
+) -> np.ndarray:
+    """
+    For alerts of one host and one known source IP: joins clusters that overlap or follow each
+    other without a pause. An attacker switching tools (dirb, then wpscan a second later) changes
+    the alert types, so the embeddings alone cut one attack in two.
+    """
+    out = labels.copy()
+    order = sorted(set(labels.tolist()), key=lambda c: timestamps[labels == c].min())
+    current, end = order[0], timestamps[labels == order[0]].max()
+    for c in order[1:]:
+        times = timestamps[labels == c]
+        if times.min() - end <= gap_sec:
+            out[labels == c] = current
+            end = max(end, times.max())
+        else:
+            current, end = c, times.max()
+    return out
+
+
 class AlertBERTGrouper:
     """Loads trained AlertBERT checkpoint and clusters live Wazuh 5.0 alerts."""
 
@@ -310,6 +357,40 @@ class AlertBERTGrouper:
     def loaded(self) -> bool:
         return self.model is not None and self.vocab is not None
 
+    def _encode_centered(
+        self, token_ids: np.ndarray, timestamps: np.ndarray, host: str
+    ) -> np.ndarray:
+        """
+        Embeds every alert from the window centered on it, then averages near neighbors.
+        Fixed blocks made an alert's embedding depend on where the block happened to start, so
+        the same activity could land in different groups on the next run.
+        """
+        assert self.model is not None
+        n, r = len(token_ids), CONTEXT_RADIUS
+        pos = np.arange(n)[:, None] + np.arange(-r, r + 1)[None, :]
+        valid = (pos >= 0) & (pos < n)
+        pos = np.clip(pos, 0, n - 1)
+        window_tokens = np.where(valid, token_ids[pos], 0)
+        # Only time differences matter to RoPE; the offset keeps them inside its trained range.
+        rel = np.clip(timestamps[pos] - timestamps[:, None] + 8192.0, 0.0, 16384.0) * valid
+        window_hosts = np.where(valid, hash_host_bucket(host), 0)
+        parts: list[np.ndarray] = []
+        for s in range(0, n, 512):
+            with torch.no_grad():
+                hidden = self.model._hidden(
+                    torch.from_numpy(window_tokens[s : s + 512]),
+                    torch.from_numpy(rel[s : s + 512].astype(np.float32)),
+                    torch.from_numpy(window_hosts[s : s + 512].astype(np.int64)),
+                )[:, r]
+            parts.append(torch.nn.functional.normalize(hidden, dim=-1).numpy())
+        emb = np.vstack(parts).astype(np.float64)
+        cum = np.vstack([np.zeros((1, emb.shape[1])), np.cumsum(emb, axis=0)])
+        lo = np.maximum(0, np.arange(n) - SMOOTH_RADIUS)
+        hi = np.minimum(n, np.arange(n) + SMOOTH_RADIUS + 1)
+        smooth = cum[hi] - cum[lo]
+        norm = np.linalg.norm(smooth, axis=1, keepdims=True)
+        return (smooth / np.maximum(norm, 1e-9)).astype(np.float32)
+
     def group(self, alerts: list[CanonicalAlert]) -> list[AlertGroup]:
         if not alerts:
             return []
@@ -320,29 +401,6 @@ class AlertBERTGrouper:
         items = sorted(alerts, key=lambda a: (a.timestamp, a.alertId))
         tokens = [map_canonical_alert_to_token(a) for a in items]
         timestamps = np.array([_parse_ts_sec(a.timestamp) for a in items], dtype=np.float64)
-        hosts = [a.host for a in items]
-
-        # Encode in contextual chunks (128 alerts per window) using RoPE relative time
-        chunk_size = 128
-        emb_parts: list[np.ndarray] = []
-        for start in range(0, len(items), chunk_size):
-            chunk_toks = tokens[start : start + chunk_size]
-            chunk_ts = timestamps[start : start + chunk_size]
-            chunk_hosts = hosts[start : start + chunk_size]
-            t0 = chunk_ts[0]
-            tok_tensor = torch.tensor(
-                [[self.vocab.encode(t) for t in chunk_toks]], dtype=torch.long
-            )
-            rt_tensor = torch.tensor(
-                [[min(16384.0, max(0.0, float(t - t0))) for t in chunk_ts]],
-                dtype=torch.float32,
-            )
-            host_tensor = torch.tensor(
-                [[hash_host_bucket(h) for h in chunk_hosts]], dtype=torch.long
-            )
-            emb_parts.append(self.model.encode(tok_tensor, rt_tensor, host_tensor))
-        embeddings = np.vstack(emb_parts)
-
         # In live SOC streams, group per (host, sourceIp) context when alerts share
         # well-formed entity metadata so different attackers on the same host are
         # cleanly separated while AlertBERT clusters semantic sequences inside each.
@@ -350,12 +408,7 @@ class AlertBERTGrouper:
         for idx, a in enumerate(items):
             entity_buckets.setdefault((a.host, a.sourceIp), []).append(idx)
 
-        thr = float(self.clustering_params.get("distance_threshold", 0.34))
-        w_emb = float(self.clustering_params.get("w_emb", 0.72))
-        w_time = float(self.clustering_params.get("w_time", 0.16))
-        w_host = float(self.clustering_params.get("w_host", 0.12))
-        max_gap = float(self.clustering_params.get("max_time_gap_sec", 1800.0))
-
+        token_ids = np.array([self.vocab.encode(t) for t in tokens], dtype=np.int64)
         groups: list[AlertGroup] = []
         for (host, source_ip), idxs in entity_buckets.items():
             sub_items = [items[i] for i in idxs]
@@ -363,17 +416,20 @@ class AlertBERTGrouper:
                 labels = np.array([0], dtype=np.int32)
             else:
                 labels = cluster_alert_embeddings(
-                    embeddings=embeddings[idxs],
+                    embeddings=self._encode_centered(token_ids[idxs], timestamps[idxs], host),
                     timestamps=timestamps[idxs],
-                    hosts=[hosts[i] for i in idxs],
-                    # Small intra-entity tolerance keeps multi-step chains (e.g. fail -> success)
-                    # from the exact same (host, sourceIp) together while still splitting unrelated types.
-                    distance_threshold=min(0.25, thr + 0.03),
-                    w_emb=w_emb,
-                    w_time=w_time,
-                    w_host=w_host,
-                    max_time_gap_sec=max_gap,
+                    hosts=[host] * len(idxs),
+                    distance_threshold=LIVE_DISTANCE_THRESHOLD,
+                    w_emb=1.0 - LIVE_TIME_WEIGHT,
+                    w_time=LIVE_TIME_WEIGHT,
+                    w_host=0.0,
+                    max_time_gap_sec=MAX_GAP_SEC,
                 )
+                labels = join_continued_repetition(
+                    labels, [tokens[i] for i in idxs], timestamps[idxs]
+                )
+                if source_ip not in ("", "unknown"):
+                    labels = join_same_source_activity(labels, timestamps[idxs])
 
             by_cluster: dict[int, list[CanonicalAlert]] = {}
             for pos, cid in enumerate(labels):

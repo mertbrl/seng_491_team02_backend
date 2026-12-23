@@ -28,13 +28,26 @@ class DemoRecord:
     rule: dict[str, Any] | None
 
 
+# The tactic Wazuh's own rules carry next to each technique; its MITRE page counts by tactic.
+TACTICS = {
+    "T1110": ("TA0006", "Credential Access"), "T1078": ("TA0001", "Initial Access"),
+    "T1595": ("TA0043", "Reconnaissance"), "T1046": ("TA0007", "Discovery"),
+    "T1190": ("TA0001", "Initial Access"), "T1083": ("TA0007", "Discovery"),
+    "T1548": ("TA0004", "Privilege Escalation"), "T1565": ("TA0040", "Impact"),
+}
+
+
 def _rule(
     rid: str, title: str, level: str, tech: str | None = None, name: str = ""
 ) -> dict[str, Any]:
     rule: dict[str, Any] = {"id": rid, "title": title, "level": level, "status": "stable", "tags": []}
     if tech:
         rule["tags"] = [f"attack.{tech.lower()}"]
-        rule["mitre"] = {"technique": {"id": [tech], "name": [name]}}
+        tactic_id, tactic = TACTICS[tech]
+        rule["mitre"] = {
+            "technique": {"id": [tech], "name": [name]},
+            "tactic": {"id": [tactic_id], "name": [tactic]},
+        }
     return rule
 
 
@@ -50,6 +63,20 @@ SURI_TRAV = _rule("suricata-2016184", "ET WEB_SERVER /etc/passwd in URI", "high"
 IMAP_FAIL = _rule("9702", "dovecot: Authentication failed.", "medium", "T1110", "Brute Force")
 SUDO_ROOT = _rule("5402", "Successful sudo to ROOT executed.", "medium", "T1548", "Abuse Elevation Control Mechanism")
 FIM_CHANGE = _rule("550", "Integrity checksum changed.", "high", "T1565", "Data Manipulation")
+
+
+def build_followup_records(now: dt.datetime) -> list[DemoRecord]:
+    """The mailbox client of scenario F again, a little later: shows how new alerts are picked up."""
+    out = []
+    for r in build_demo_records(now):
+        if r.key in {f"f-fail-{i}" for i in range(6)}:
+            i = int(r.key.rsplit("-", 1)[1])
+            # All six fit into the last two minutes.
+            ts = now - dt.timedelta(seconds=110 - i * 20)
+            r.event["@timestamp"] = ts.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            r.key = f"next-{r.key}"
+            out.append(r)
+    return out
 
 
 def build_demo_records(now: dt.datetime) -> list[DemoRecord]:
