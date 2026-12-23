@@ -1,0 +1,513 @@
+{
+  "mean": {
+    "alertbert": {
+      "groups": 37.375,
+      "attack_groups": 8.875,
+      "benign_in_attack_groups": 44.75,
+      "largest_group_attack_share": 0.816,
+      "precision": 0.603,
+      "recall": 0.68,
+      "f1": 0.573,
+      "priv_esc_linked": "0/8"
+    },
+    "histogram": {
+      "groups": 38.375,
+      "attack_groups": 6.125,
+      "benign_in_attack_groups": 71.875,
+      "largest_group_attack_share": 0.889,
+      "precision": 0.661,
+      "recall": 0.81,
+      "f1": 0.675,
+      "priv_esc_linked": "0/8"
+    },
+    "baseline": {
+      "groups": 9.75,
+      "attack_groups": 4.75,
+      "benign_in_attack_groups": 926.875,
+      "largest_group_attack_share": 0.944,
+      "precision": 0.571,
+      "recall": 0.899,
+      "f1": 0.612,
+      "priv_esc_linked": "8/8"
+    },
+    "host_gap_15min": {
+      "groups": 22.625,
+      "attack_groups": 5.875,
+      "benign_in_attack_groups": 859.0,
+      "largest_group_attack_share": 0.889,
+      "precision": 0.574,
+      "recall": 0.81,
+      "f1": 0.597,
+      "priv_esc_linked": "0/8"
+    }
+  },
+  "scenarios": {
+    "fox": {
+      "seen_in_training": true,
+      "alerts": 3385,
+      "attack_alerts": 2946,
+      "unknown_token_alerts": {
+        "wazuh:cat_other": 213,
+        "suricata:other": 4,
+        "wazuh:auth_event": 6
+      },
+      "methods": {
+        "alertbert": {
+          "groups": 51,
+          "attack_groups": 13,
+          "benign_in_attack_groups": 31,
+          "largest_group_attack_share": 0.846,
+          "precision": 0.998,
+          "recall": 0.724,
+          "f1": 0.839,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "2/13"
+        },
+        "histogram": {
+          "groups": 27,
+          "attack_groups": 8,
+          "benign_in_attack_groups": 102,
+          "largest_group_attack_share": 0.993,
+          "precision": 0.997,
+          "recall": 0.986,
+          "f1": 0.991,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "7/8"
+        },
+        "baseline": {
+          "groups": 11,
+          "attack_groups": 6,
+          "benign_in_attack_groups": 206,
+          "largest_group_attack_share": 0.996,
+          "precision": 0.994,
+          "recall": 0.992,
+          "f1": 0.993,
+          "priv_esc_linked_to_recon": true,
+          "mixed_warning_on_attack_groups": "6/6"
+        },
+        "host_gap_15min": {
+          "groups": 23,
+          "attack_groups": 8,
+          "benign_in_attack_groups": 154,
+          "largest_group_attack_share": 0.993,
+          "precision": 0.996,
+          "recall": 0.986,
+          "f1": 0.991,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "7/8"
+        }
+      },
+      "stability": null
+    },
+    "harrison": {
+      "seen_in_training": true,
+      "alerts": 4567,
+      "attack_alerts": 3813,
+      "unknown_token_alerts": {
+        "wazuh:cat_other": 276,
+        "suricata:other": 4,
+        "wazuh:auth_event": 11
+      },
+      "methods": {
+        "alertbert": {
+          "groups": 31,
+          "attack_groups": 10,
+          "benign_in_attack_groups": 19,
+          "largest_group_attack_share": 0.888,
+          "precision": 0.995,
+          "recall": 0.793,
+          "f1": 0.883,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "2/10"
+        },
+        "histogram": {
+          "groups": 28,
+          "attack_groups": 7,
+          "benign_in_attack_groups": 80,
+          "largest_group_attack_share": 0.994,
+          "precision": 0.996,
+          "recall": 0.988,
+          "f1": 0.992,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "5/7"
+        },
+        "baseline": {
+          "groups": 8,
+          "attack_groups": 5,
+          "benign_in_attack_groups": 584,
+          "largest_group_attack_share": 0.998,
+          "precision": 0.99,
+          "recall": 0.995,
+          "f1": 0.992,
+          "priv_esc_linked_to_recon": true,
+          "mixed_warning_on_attack_groups": "5/5"
+        },
+        "host_gap_15min": {
+          "groups": 17,
+          "attack_groups": 6,
+          "benign_in_attack_groups": 514,
+          "largest_group_attack_share": 0.994,
+          "precision": 0.991,
+          "recall": 0.989,
+          "f1": 0.99,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "4/6"
+        }
+      },
+      "stability": null
+    },
+    "russellmitchell": {
+      "seen_in_training": true,
+      "alerts": 151,
+      "attack_alerts": 97,
+      "unknown_token_alerts": {
+        "suricata:other": 8,
+        "wazuh:cat_other": 9,
+        "wazuh:auth_event": 3
+      },
+      "methods": {
+        "alertbert": {
+          "groups": 25,
+          "attack_groups": 11,
+          "benign_in_attack_groups": 24,
+          "largest_group_attack_share": 0.691,
+          "precision": 0.92,
+          "recall": 0.489,
+          "f1": 0.639,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "1/11"
+        },
+        "histogram": {
+          "groups": 17,
+          "attack_groups": 7,
+          "benign_in_attack_groups": 32,
+          "largest_group_attack_share": 0.722,
+          "precision": 0.883,
+          "recall": 0.535,
+          "f1": 0.666,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "6/7"
+        },
+        "baseline": {
+          "groups": 10,
+          "attack_groups": 6,
+          "benign_in_attack_groups": 45,
+          "largest_group_attack_share": 0.784,
+          "precision": 0.847,
+          "recall": 0.625,
+          "f1": 0.719,
+          "priv_esc_linked_to_recon": true,
+          "mixed_warning_on_attack_groups": "6/6"
+        },
+        "host_gap_15min": {
+          "groups": 17,
+          "attack_groups": 7,
+          "benign_in_attack_groups": 32,
+          "largest_group_attack_share": 0.722,
+          "precision": 0.883,
+          "recall": 0.535,
+          "f1": 0.666,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "6/7"
+        }
+      },
+      "stability": {
+        "alertbert": 0.99,
+        "histogram": 1.0
+      }
+    },
+    "santos": {
+      "seen_in_training": true,
+      "alerts": 527,
+      "attack_alerts": 94,
+      "unknown_token_alerts": {
+        "wazuh:cat_other": 27,
+        "suricata:other": 5,
+        "wazuh:auth_event": 5
+      },
+      "methods": {
+        "alertbert": {
+          "groups": 32,
+          "attack_groups": 8,
+          "benign_in_attack_groups": 15,
+          "largest_group_attack_share": 0.766,
+          "precision": 0.167,
+          "recall": 0.596,
+          "f1": 0.261,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "2/8"
+        },
+        "histogram": {
+          "groups": 23,
+          "attack_groups": 6,
+          "benign_in_attack_groups": 80,
+          "largest_group_attack_share": 0.809,
+          "precision": 0.193,
+          "recall": 0.662,
+          "f1": 0.299,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "5/6"
+        },
+        "baseline": {
+          "groups": 10,
+          "attack_groups": 5,
+          "benign_in_attack_groups": 313,
+          "largest_group_attack_share": 0.904,
+          "precision": 0.112,
+          "recall": 0.819,
+          "f1": 0.197,
+          "priv_esc_linked_to_recon": true,
+          "mixed_warning_on_attack_groups": "5/5"
+        },
+        "host_gap_15min": {
+          "groups": 20,
+          "attack_groups": 6,
+          "benign_in_attack_groups": 279,
+          "largest_group_attack_share": 0.809,
+          "precision": 0.102,
+          "recall": 0.662,
+          "f1": 0.176,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "5/6"
+        }
+      },
+      "stability": {
+        "alertbert": 0.67,
+        "histogram": 0.947
+      }
+    },
+    "shaw": {
+      "seen_in_training": true,
+      "alerts": 262,
+      "attack_alerts": 61,
+      "unknown_token_alerts": {
+        "wazuh:cat_other": 7,
+        "wazuh:auth_event": 5
+      },
+      "methods": {
+        "alertbert": {
+          "groups": 16,
+          "attack_groups": 2,
+          "benign_in_attack_groups": 0,
+          "largest_group_attack_share": 0.852,
+          "precision": 0.214,
+          "recall": 0.744,
+          "f1": 0.332,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "0/2"
+        },
+        "histogram": {
+          "groups": 15,
+          "attack_groups": 2,
+          "benign_in_attack_groups": 0,
+          "largest_group_attack_share": 0.852,
+          "precision": 0.214,
+          "recall": 0.744,
+          "f1": 0.333,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "0/2"
+        },
+        "baseline": {
+          "groups": 9,
+          "attack_groups": 1,
+          "benign_in_attack_groups": 0,
+          "largest_group_attack_share": 1.0,
+          "precision": 0.145,
+          "recall": 1.0,
+          "f1": 0.254,
+          "priv_esc_linked_to_recon": true,
+          "mixed_warning_on_attack_groups": "1/1"
+        },
+        "host_gap_15min": {
+          "groups": 13,
+          "attack_groups": 2,
+          "benign_in_attack_groups": 0,
+          "largest_group_attack_share": 0.852,
+          "precision": 0.112,
+          "recall": 0.744,
+          "f1": 0.195,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "0/2"
+        }
+      },
+      "stability": {
+        "alertbert": 0.565,
+        "histogram": 1.0
+      }
+    },
+    "wardbeck": {
+      "seen_in_training": true,
+      "alerts": 528,
+      "attack_alerts": 76,
+      "unknown_token_alerts": {
+        "wazuh:cat_other": 26,
+        "suricata:other": 4,
+        "wazuh:auth_event": 7
+      },
+      "methods": {
+        "alertbert": {
+          "groups": 24,
+          "attack_groups": 5,
+          "benign_in_attack_groups": 110,
+          "largest_group_attack_share": 0.763,
+          "precision": 0.139,
+          "recall": 0.598,
+          "f1": 0.226,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "2/5"
+        },
+        "histogram": {
+          "groups": 18,
+          "attack_groups": 4,
+          "benign_in_attack_groups": 48,
+          "largest_group_attack_share": 0.763,
+          "precision": 0.117,
+          "recall": 0.599,
+          "f1": 0.195,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "3/4"
+        },
+        "baseline": {
+          "groups": 9,
+          "attack_groups": 3,
+          "benign_in_attack_groups": 209,
+          "largest_group_attack_share": 0.882,
+          "precision": 0.09,
+          "recall": 0.782,
+          "f1": 0.161,
+          "priv_esc_linked_to_recon": true,
+          "mixed_warning_on_attack_groups": "3/3"
+        },
+        "host_gap_15min": {
+          "groups": 15,
+          "attack_groups": 4,
+          "benign_in_attack_groups": 170,
+          "largest_group_attack_share": 0.763,
+          "precision": 0.091,
+          "recall": 0.599,
+          "f1": 0.158,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "3/4"
+        }
+      },
+      "stability": {
+        "alertbert": 0.64,
+        "histogram": 0.992
+      }
+    },
+    "wheeler": {
+      "seen_in_training": false,
+      "alerts": 8917,
+      "attack_alerts": 2582,
+      "unknown_token_alerts": {
+        "wazuh:cat_other": 551,
+        "suricata:other": 4,
+        "wazuh:auth_event": 6
+      },
+      "methods": {
+        "alertbert": {
+          "groups": 84,
+          "attack_groups": 10,
+          "benign_in_attack_groups": 67,
+          "largest_group_attack_share": 0.852,
+          "precision": 0.449,
+          "recall": 0.735,
+          "f1": 0.558,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "2/10"
+        },
+        "histogram": {
+          "groups": 157,
+          "attack_groups": 7,
+          "benign_in_attack_groups": 123,
+          "largest_group_attack_share": 0.99,
+          "precision": 0.902,
+          "recall": 0.981,
+          "f1": 0.94,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "6/7"
+        },
+        "baseline": {
+          "groups": 11,
+          "attack_groups": 6,
+          "benign_in_attack_groups": 5099,
+          "largest_group_attack_share": 0.994,
+          "precision": 0.441,
+          "recall": 0.988,
+          "f1": 0.609,
+          "priv_esc_linked_to_recon": true,
+          "mixed_warning_on_attack_groups": "6/6"
+        },
+        "host_gap_15min": {
+          "groups": 64,
+          "attack_groups": 7,
+          "benign_in_attack_groups": 4767,
+          "largest_group_attack_share": 0.99,
+          "precision": 0.466,
+          "recall": 0.981,
+          "f1": 0.631,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "6/7"
+        }
+      },
+      "stability": null
+    },
+    "wilson": {
+      "seen_in_training": false,
+      "alerts": 4242,
+      "attack_alerts": 3023,
+      "unknown_token_alerts": {
+        "wazuh:cat_other": 256,
+        "suricata:other": 7,
+        "wazuh:auth_event": 8
+      },
+      "methods": {
+        "alertbert": {
+          "groups": 36,
+          "attack_groups": 12,
+          "benign_in_attack_groups": 92,
+          "largest_group_attack_share": 0.868,
+          "precision": 0.945,
+          "recall": 0.761,
+          "f1": 0.843,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "5/12"
+        },
+        "histogram": {
+          "groups": 22,
+          "attack_groups": 8,
+          "benign_in_attack_groups": 110,
+          "largest_group_attack_share": 0.991,
+          "precision": 0.983,
+          "recall": 0.982,
+          "f1": 0.982,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "7/8"
+        },
+        "baseline": {
+          "groups": 10,
+          "attack_groups": 6,
+          "benign_in_attack_groups": 959,
+          "largest_group_attack_share": 0.994,
+          "precision": 0.947,
+          "recall": 0.989,
+          "f1": 0.967,
+          "priv_esc_linked_to_recon": true,
+          "mixed_warning_on_attack_groups": "6/6"
+        },
+        "host_gap_15min": {
+          "groups": 12,
+          "attack_groups": 7,
+          "benign_in_attack_groups": 956,
+          "largest_group_attack_share": 0.991,
+          "precision": 0.947,
+          "recall": 0.983,
+          "f1": 0.965,
+          "priv_esc_linked_to_recon": false,
+          "mixed_warning_on_attack_groups": "7/7"
+        }
+      },
+      "stability": null
+    }
+  }
+}
