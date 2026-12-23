@@ -52,7 +52,7 @@ cat > "${SINGLE_NODE_DIR}/docker-compose.override.yml" <<EOF
 services:
   wazuh.indexer:
     environment:
-      - OPENSEARCH_JAVA_OPTS=-Xms4g -Xmx4g
+      - OPENSEARCH_JAVA_OPTS=-Xms\${INDEXER_HEAP_SIZE:-4g} -Xmx\${INDEXER_HEAP_SIZE:-4g}
 
   wazuh.dashboard:
     environment:
@@ -73,11 +73,18 @@ services:
     secrets:
       - source: indexer_credentials
         target: wazuh-credentials
+    env_file:
+      - path: ${SOC_AI_BACKEND_DIR}/.env
+        required: false
     environment:
       - WAZUH_INDEXER_URL=https://wazuh.indexer:9200
       - WAZUH_INDEXER_USER=admin
       - WAZUH_INDEXER_VERIFY_SSL=false
 EOF
+
+if [[ ! -f "${SOC_AI_BACKEND_DIR}/.env" ]]; then
+  echo "NOTE: ${SOC_AI_BACKEND_DIR}/.env not found, so the LLM investigation stays off (see .env.example)."
+fi
 
 (cd "${SINGLE_NODE_DIR}" && docker compose up -d --build)
 

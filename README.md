@@ -27,6 +27,8 @@ Ekip arkadaşlarının tek komutla kendi bilgisayarında **Wazuh 5.0.0**, canlı
    - **Security operations → Case Management:** Otomatik açılmış 3 gerçek Wazuh Case.
    - **Swagger UI:** `http://localhost:8000/docs`
 
+**LLM incelemesini açmak (isteğe bağlı):** `soc-ai-backend/.env.example` dosyasını `soc-ai-backend/.env` olarak kopyalayıp `LLM_*` değerlerini doldurun ve kurulum betiğini yeniden çalıştırın (Docker Compose 2.24+). `.env` yoksa sistem kural tabanlı yedek modda çalışır. 16 GB RAM'li bilgisayarlarda önce `INDEXER_HEAP_SIZE=2g` ortam değişkenini ayarlayın.
+
 ### Mimari Doküman ve Yeni Modüller
 - [ARCHITECTURE_DECISIONS_v2.md](ARCHITECTURE_DECISIONS_v2.md) — Kanıta dayalı Wazuh 5.0, Case Management, AI Assistant farkı, AlertBERT ve Agentic Investigation kararları.
 - [`soc-ai-backend/`](soc-ai-backend/) — Wazuh 5.0 Indexer istemcisi, WCS normalizer, gruplama katmanı (AlertBERT uyarlama noktası), 3-agent inceleme hattı, demo seeder ve FastAPI.

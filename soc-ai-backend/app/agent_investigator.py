@@ -542,7 +542,10 @@ def _run_fallback(
         status="warning",
     )
     incident.evidence = ev_items
-    incident.agentTrace = [step]
+    # Keep an earlier real investigation; only replace a previous fallback notice.
+    incident.agentTrace = [
+        s for s in incident.agentTrace if s.tool != "fallback_anchor_verify"
+    ] + [step]
     incident.updatedAt = now
     indexer.index_doc(
         cfg.incidents_index, incident.id, incident.model_dump(), refresh=True
