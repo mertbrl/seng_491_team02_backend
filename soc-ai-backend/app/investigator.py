@@ -404,6 +404,18 @@ def investigate_group(
     return incident
 
 
+def _is_disposable(incident_src: dict[str, Any], seen_finding_ids: set[str]) -> bool:
+    """
+    A stale incident may be deleted only if no human or merge history is lost and
+    every one of its alerts was regrouped into another incident in this run.
+    """
+    if incident_src.get("analystDecision", "pending") != "pending":
+        return False
+    if incident_src.get("analystNote") or incident_src.get("mergedInto") or incident_src.get("mergedFrom"):
+        return False
+    return set(incident_src.get("memberFindingIds") or []) <= seen_finding_ids
+
+
 def run_pipeline(
     indexer: WazuhIndexerClient,
     cfg: Settings,
@@ -448,9 +460,12 @@ def run_pipeline(
         incidents.append(inc)
 
     # Remove stale incident docs left over from prior grouper modes/thresholds.
+    seen_finding_ids = {a.alertId for a in alerts}
     for h in existing_hits:
         oid = str(h.get("_id") or "")
-        if oid and oid not in current_ids:
+        if oid and oid not in current_ids and _is_disposable(
+            h.get("_source") or {}, seen_finding_ids
+        ):
             indexer.client.delete(
                 f"/{cfg.incidents_index}/_doc/{oid}", params={"refresh": "true"}
             )
