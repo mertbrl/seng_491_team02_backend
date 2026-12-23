@@ -26,6 +26,10 @@ from .normalizer import normalize_wcs_finding
 from .wazuh_adapter import WazuhAdapter
 
 
+# Fewer failures before a login is more likely a mistyped password than a brute force.
+MIN_FAILED_LOGINS = 3
+
+
 def _classify_plan(group: AlertGroup) -> tuple[str, str]:
     text = " ".join(
         [a.title.lower() for a in group.alerts]
@@ -37,7 +41,7 @@ def _classify_plan(group: AlertGroup) -> tuple[str, str]:
     if any(k in text for k in ("dirb", "webshell", "http", "web", "nginx", "upload")):
         return "web_attack", "Web Dizin Tarama & Webshell Yükleme Girişimi"
     if any(k in text for k in ("scan", "backup", "smb", "nfs", "445", "2049")):
-        return "network_scan", "İç Ağ Port / Servis Taraması"
+        return "network_scan", "Ağ Port / Servis Taraması"
     return "generic", group.anchor.title
 
 
@@ -144,12 +148,13 @@ def investigate_group(
         for tech in a.mitreTechniques:
             if tech not in mitre_techniques:
                 mitre_techniques.append(tech)
-    if plan_type == "credential_access" and any(
-        a.outcome == "success" for a in group.alerts
+    failed_logins = sum(1 for a in group.alerts if a.outcome == "failure")
+    if (
+        plan_type == "credential_access"
+        and failed_logins >= MIN_FAILED_LOGINS
+        and any(a.outcome == "success" for a in group.alerts)
     ):
         title = "SSH Brute Force & Başarılı Yetkisiz Giriş"
-    elif plan_type == "network_scan":
-        title = "Zamanlanmış İç Ağ Yedekleme Taraması"
     else:
         title = display_title
     coord_ms = max(1, int((time.perf_counter() - t0) * 1000))
@@ -174,6 +179,7 @@ def investigate_group(
     historical_count = 0
     post_compromise_hits: list[dict[str, Any]] = []
     success_login_hits: list[dict[str, Any]] = []
+    attack_start = _parse_iso(group.first_seen)
     http_200_upload_hits: list[dict[str, Any]] = []
 
     for hit in ip_events:
@@ -183,7 +189,17 @@ def investigate_group(
             historical_count += 1
         ev = src.get("event") or {}
         orig = str(ev.get("original") or "").lower()
-        if ev.get("action") == "ssh_login" and ev.get("outcome") == "success":
+        event_dt = _parse_iso(str(src.get("@timestamp") or ""))
+        event_host = ((src.get("wazuh") or {}).get("agent") or {}).get("name")
+        if (
+            ev.get("action") == "ssh_login"
+            and ev.get("outcome") == "success"
+            # An old login, or one on another host, is not the result of this brute force.
+            and event_host == group.host
+            and attack_start
+            and event_dt
+            and event_dt >= attack_start
+        ):
             success_login_hits.append(hit)
         if "/uploads/cmd.php" in orig and "200" in orig:
             http_200_upload_hits.append(hit)
@@ -265,7 +281,11 @@ def investigate_group(
     verified_count = sum(1 for e in evidence_items if e.verified)
 
     # Grounded verdict calculation
-    if plan_type == "credential_access" and (success_login_hits or any(a.outcome == "success" for a in group.alerts)):
+    if (
+        plan_type == "credential_access"
+        and failed_logins >= MIN_FAILED_LOGINS
+        and (success_login_hits or any(a.outcome == "success" for a in group.alerts))
+    ):
         verdict: Verdict = "likely_true_positive"
         confidence = 0.94
         severity: Severity = "critical"
@@ -287,6 +307,7 @@ def investigate_group(
         verdict = "likely_false_positive"
         confidence = 0.91
         severity = "low"
+        title = "Zamanlanmış İç Ağ Yedekleme Taraması"
         summary = (
             f"{group.source_ip} kaynaklı {len(group.alerts)} iç ağ tarama uyarısı, "
             f"geçmiş pencerelerde görülen {historical_count} düzenli yedekleme/baseline "
