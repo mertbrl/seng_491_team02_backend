@@ -170,17 +170,17 @@ def investigate_group(
     # --- Agent 2: Log Investigation Agent (REAL Indexer queries via adapter) ---
     t1 = time.perf_counter()
     ip_events = wa.fetch_events_by_ip(group.source_ip, size=100)
-    first_dt = _parse_iso(group.first_seen)
-    historical_count = 0
+    historical_count = int(
+        wa.count_similar_past_events(group.source_ip, group.host, group.first_seen)[
+            "historicalCount"
+        ]
+    )
     post_compromise_hits: list[dict[str, Any]] = []
     success_login_hits: list[dict[str, Any]] = []
     http_200_upload_hits: list[dict[str, Any]] = []
 
     for hit in ip_events:
         src = hit.get("_source") or {}
-        ts = _parse_iso(str(src.get("@timestamp") or ""))
-        if first_dt and ts and (first_dt - ts).total_seconds() > 3600:
-            historical_count += 1
         ev = src.get("event") or {}
         orig = str(ev.get("original") or "").lower()
         if ev.get("action") == "ssh_login" and ev.get("outcome") == "success":

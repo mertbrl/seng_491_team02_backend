@@ -107,12 +107,14 @@ class WazuhAdapter:
         )
 
     def fetch_events_by_ip(self, source_ip: str, size: int = 100) -> list[dict[str, Any]]:
-        return self.indexer.search(
+        """Newest `size` events of `source_ip`, oldest first."""
+        hits = self.indexer.search(
             self.cfg.events_pattern,
             {"term": {"source.ip": source_ip}},
             size=size,
-            sort=[{"@timestamp": "asc"}],
+            sort=[{"@timestamp": "desc"}],
         )
+        return hits[::-1]
 
     def fetch_host_system_events(self, host: str, size: int = 20) -> list[dict[str, Any]]:
         return self.indexer.search(
@@ -159,7 +161,8 @@ class WazuhAdapter:
                     pattern,
                     query,
                     size=size,
-                    sort=[{"@timestamp": "asc"}],
+                    # Newest first: what happens after the alerts matters most.
+                    sort=[{"@timestamp": "desc"}],
                 )
             except Exception:
                 hits = []
@@ -172,7 +175,7 @@ class WazuhAdapter:
         merged.sort(
             key=lambda h: str(((h.get("_source") or {}).get("@timestamp")) or "")
         )
-        return merged[:size]
+        return merged[-size:]
 
     def count_similar_past_events(
         self,
@@ -189,7 +192,26 @@ class WazuhAdapter:
         cutoff_hi = ref_dt - dt.timedelta(hours=1)
         cutoff_lo = ref_dt - dt.timedelta(days=max(1, lookback_days))
 
-        hits = self.fetch_events_by_ip(source_ip, size=100)
+        hits = self.indexer.search(
+            self.cfg.events_pattern,
+            {
+                "bool": {
+                    "must": [
+                        {"term": {"source.ip": source_ip}},
+                        {
+                            "range": {
+                                "@timestamp": {
+                                    "gte": cutoff_lo.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                                    "lte": cutoff_hi.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                                }
+                            }
+                        },
+                    ]
+                }
+            },
+            size=500,
+            sort=[{"@timestamp": "desc"}],
+        )
         matches: list[dict[str, Any]] = []
         for h in hits:
             src = h.get("_source") or {}
