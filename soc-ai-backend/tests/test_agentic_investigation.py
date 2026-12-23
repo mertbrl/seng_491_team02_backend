@@ -37,6 +37,11 @@ class FakeAgenticIndexer:
         self.docs[(index_name, doc_id)] = copy.deepcopy(body)
         return {"_index": index_name, "_id": doc_id}
 
+    def search_newest(self, index_pattern: str, query: dict[str, Any], limit: int, page_size: int = 1000) -> list[dict[str, Any]]:
+        hits = self.search(index_pattern, query, size=len(self.docs))
+        hits.sort(key=lambda h: str(h["_source"].get("@timestamp") or ""))
+        return hits[-limit:]
+
     def update_finding_case(self, backing_index: str, doc_id: str, case_obj: dict[str, Any]) -> dict[str, Any]:
         doc = self.docs.setdefault((backing_index, doc_id), {})
         doc.setdefault("wazuh", {})["case"] = copy.deepcopy(case_obj)

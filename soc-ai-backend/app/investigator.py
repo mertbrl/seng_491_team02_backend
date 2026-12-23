@@ -8,8 +8,12 @@ from .config import Settings
 from .grouper import (
     AlertGroup,
     detect_mixed_cluster,
+    free_incident_id,
     group_alerts,
+    only_seen_members,
     resolve_stable_incident_id,
+    stored_anchor,
+    with_older_members,
 )
 from .indexer_client import WazuhIndexerClient, utc_now_iso
 from .models import (
@@ -120,8 +124,14 @@ def investigate_group(
     cfg: Settings,
     existing_incident: dict[str, Any] | None = None,
     adapter: WazuhAdapter | None = None,
+    seen_finding_ids: set[str] | None = None,
 ) -> Incident:
     wa = adapter or WazuhAdapter(indexer, cfg)
+    member_ids, first_seen = [a.alertId for a in group.alerts], group.first_seen
+    if existing_incident and seen_finding_ids is not None:
+        member_ids, first_seen = with_older_members(
+            group, existing_incident, seen_finding_ids
+        )
     mixed_warning, mixed_reason = detect_mixed_cluster(group.alerts)
     preferred_anchor = (
         str(existing_incident.get("anchorFindingId") or "") or None
@@ -134,6 +144,10 @@ def investigate_group(
         preferred_anchor_id=preferred_anchor,
     )
     group.anchor = chosen_anchor
+    if existing_incident and seen_finding_ids is not None:
+        kept = stored_anchor(chosen_anchor, existing_incident, seen_finding_ids)
+        if kept:
+            group.anchor, anchor_conflict = kept, False
 
     # --- Agent 1: Investigation Coordinator (deterministic planner) ---
     t0 = time.perf_counter()
@@ -348,19 +362,19 @@ def investigate_group(
         severity=severity,
         verdict=verdict,
         confidence=confidence,
-        rawAlertCount=len(group.alerts),
+        rawAlertCount=len(member_ids),
         sources=sources,
         host=group.host,
         sourceIp=group.source_ip,
         targetUser=target_user,
         mitreTechniques=mitre_techniques,
-        firstSeen=group.first_seen,
+        firstSeen=first_seen,
         lastSeen=group.last_seen,
         groupingMethod=group.grouping_method,
         caseStatus=case_status,
         anchorFindingId=group.anchor.alertId,
         anchorFindingIndex=group.anchor.sourceIndex,
-        memberFindingIds=[a.alertId for a in group.alerts],
+        memberFindingIds=member_ids,
         mixedClusterWarning=mixed_warning,
         mixedClusterReason=mixed_reason,
         analystDecision=analyst_decision,
@@ -423,7 +437,7 @@ def run_pipeline(
 ) -> dict[str, Any]:
     wa = WazuhAdapter(indexer, cfg)
     wa.ensure_indices()
-    raw_hits = wa.fetch_findings(size=1000)
+    raw_hits = wa.fetch_findings()
     if not raw_hits:
         return {
             "rawFindings": 0,
@@ -437,7 +451,11 @@ def run_pipeline(
 
     # Load existing incidents once for stable incident ID matching across re-grouping
     existing_hits = indexer.search(cfg.incidents_index, {"match_all": {}}, size=500)
-    existing_incidents = [h["_source"] for h in existing_hits if h.get("_source")]
+    all_existing = {
+        str(h["_source"].get("id")): h["_source"] for h in existing_hits if h.get("_source")
+    }
+    seen_ids = {a.alertId for a in alerts}
+    existing_incidents = only_seen_members(list(all_existing.values()), seen_ids)
 
     incidents: list[Incident] = []
     current_ids: set[str] = set()
@@ -451,11 +469,22 @@ def run_pipeline(
             jaccard_threshold=0.50,
             claimed_ids=claimed_ids,
         )
+        if matched_src is None:
+            stable_id = free_incident_id(
+                stable_id, member_ids[0], set(all_existing) | claimed_ids
+            )
+        else:
+            matched_src = all_existing[stable_id]
         grp.incident_id = stable_id
         claimed_ids.add(stable_id)
         current_ids.add(stable_id)
         inc = investigate_group(
-            grp, indexer, cfg, existing_incident=matched_src, adapter=wa
+            grp,
+            indexer,
+            cfg,
+            existing_incident=matched_src,
+            adapter=wa,
+            seen_finding_ids=seen_ids,
         )
         incidents.append(inc)
 

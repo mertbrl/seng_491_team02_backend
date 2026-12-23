@@ -39,6 +39,52 @@ def _deterministic_incident_id(host: str, source_ip: str, extra: str = "") -> st
     return f"INC-{digest}"
 
 
+def only_seen_members(
+    existing_incidents: list[dict[str, Any]], seen_finding_ids: set[str]
+) -> list[dict[str, Any]]:
+    """
+    Existing incidents with `memberFindingIds` limited to the findings read in this run.
+    Overlap must not drop just because older members fell outside the read limit. Incidents
+    with no member left are omitted: this run says nothing about them.
+    """
+    out: list[dict[str, Any]] = []
+    for inc in existing_incidents:
+        seen = [m for m in inc.get("memberFindingIds") or [] if m in seen_finding_ids]
+        if seen:
+            out.append({**inc, "memberFindingIds": seen})
+    return out
+
+
+def free_incident_id(default_id: str, first_member_id: str, taken_ids: set[str]) -> str:
+    """Avoids overwriting an unrelated older incident that has the same (host, sourceIp) id."""
+    if default_id not in taken_ids:
+        return default_id
+    return _deterministic_incident_id(default_id, first_member_id)
+
+
+def with_older_members(
+    group: AlertGroup, stored: dict[str, Any], seen_finding_ids: set[str]
+) -> tuple[list[str], str]:
+    """Member ids and first-seen time including stored members older than the read limit."""
+    older = [m for m in stored.get("memberFindingIds") or [] if m not in seen_finding_ids]
+    first_seen = group.first_seen
+    if older and stored.get("firstSeen"):
+        first_seen = min(first_seen, str(stored["firstSeen"]))
+    return older + [a.alertId for a in group.alerts], first_seen
+
+
+def stored_anchor(
+    anchor: CanonicalAlert, stored: dict[str, Any], seen_finding_ids: set[str]
+) -> CanonicalAlert | None:
+    """The stored anchor if it is older than the read limit; moving it would open a second case."""
+    anchor_id = str(stored.get("anchorFindingId") or "")
+    if not anchor_id or anchor_id in seen_finding_ids:
+        return None
+    return anchor.model_copy(
+        update={"alertId": anchor_id, "sourceIndex": str(stored["anchorFindingIndex"])}
+    )
+
+
 def find_overlapping_incidents(
     member_finding_ids: list[str],
     existing_incidents: list[dict[str, Any]],

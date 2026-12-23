@@ -7,7 +7,11 @@ from .config import Settings
 from .grouper import (
     detect_mixed_cluster,
     find_overlapping_incidents,
+    free_incident_id,
     group_alerts,
+    only_seen_members,
+    stored_anchor,
+    with_older_members,
 )
 from .indexer_client import WazuhIndexerClient, utc_now_iso
 from .models import (
@@ -91,7 +95,7 @@ def run_grouping_to_cases(
     """
     wa = adapter or WazuhAdapter(indexer, cfg)
     wa.ensure_indices()
-    raw_hits = wa.fetch_findings(size=1000)
+    raw_hits = wa.fetch_findings()
     active_mode = (grouper_mode or cfg.grouper_mode).lower()
     if not raw_hits:
         return {
@@ -110,7 +114,11 @@ def run_grouping_to_cases(
     groups = group_alerts(alerts, mode=active_mode, model_dir=cfg.alertbert_model_dir)
 
     existing_hits = indexer.search(cfg.incidents_index, {"match_all": {}}, size=500)
-    existing_incidents = [h["_source"] for h in existing_hits if h.get("_source")]
+    all_existing = {
+        str(h["_source"].get("id")): h["_source"] for h in existing_hits if h.get("_source")
+    }
+    seen_ids = {a.alertId for a in alerts}
+    existing_incidents = only_seen_members(list(all_existing.values()), seen_ids)
 
     incidents: list[Incident] = []
     claimed_ids: set[str] = set()
@@ -148,7 +156,7 @@ def run_grouping_to_cases(
                 for cand in overlapping:
                     cid = str(cand["id"])
                     claimed_ids.add(cid)
-                    cand_inc = Incident.model_validate(cand)
+                    cand_inc = Incident.model_validate(all_existing[cid])
                     cand_inc.mergedInto = None
                     cand_inc.mergeConflictWarning = True
                     cand_inc.mergeConflictReason = reason
@@ -191,7 +199,17 @@ def run_grouping_to_cases(
             grp.incident_id = str(matched_src["id"])
             claimed_ids.add(grp.incident_id)
         else:
+            grp.incident_id = free_incident_id(
+                grp.incident_id, member_ids[0], set(all_existing) | claimed_ids
+            )
             claimed_ids.add(grp.incident_id)
+
+        # From here on work with the full stored documents, not the trimmed copies.
+        absorbed_srcs = [all_existing[str(s["id"])] for s in absorbed_srcs]
+        first_seen = grp.first_seen
+        if matched_src:
+            matched_src = all_existing[str(matched_src["id"])]
+            member_ids, first_seen = with_older_members(grp, matched_src, seen_ids)
 
         mixed_warning, mixed_reason = detect_mixed_cluster(grp.alerts)
         preferred_anchor = (
@@ -205,6 +223,8 @@ def run_grouping_to_cases(
             preferred_anchor_id=preferred_anchor,
         )
         grp.anchor = chosen_anchor
+        if matched_src and (kept := stored_anchor(chosen_anchor, matched_src, seen_ids)):
+            grp.anchor, anchor_conflict = kept, False
 
         hosts = sorted({a.host for a in grp.alerts if a.host})
         top_types = _top_alert_types(grp.alerts, limit=3)
@@ -226,8 +246,8 @@ def run_grouping_to_cases(
         hosts_str = ", ".join(hosts or [grp.host])
         types_str = ", ".join(top_types or [grp.anchor.title])
         summary = (
-            f"{len(grp.alerts)} alarm | Hostlar: {hosts_str} | "
-            f"Zaman: {grp.first_seen} - {grp.last_seen} | "
+            f"{len(member_ids)} alarm | Hostlar: {hosts_str} | "
+            f"Zaman: {first_seen} - {grp.last_seen} | "
             f"Severity: {severity} | Turler: {types_str}"
         )
 
@@ -304,7 +324,7 @@ def run_grouping_to_cases(
             severity=severity,
             verdict=verdict,
             confidence=confidence,
-            rawAlertCount=len(grp.alerts),
+            rawAlertCount=len(member_ids),
             sources=sources,
             host=grp.host,
             hosts=hosts,
@@ -312,7 +332,7 @@ def run_grouping_to_cases(
             topAlertTypes=top_types,
             targetUser=target_user,
             mitreTechniques=mitre_techniques,
-            firstSeen=grp.first_seen,
+            firstSeen=first_seen,
             lastSeen=grp.last_seen,
             groupingMethod=grp.grouping_method,
             caseStatus=case_status,

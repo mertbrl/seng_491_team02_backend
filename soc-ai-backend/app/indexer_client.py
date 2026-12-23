@@ -92,6 +92,51 @@ class WazuhIndexerClient:
         resp.raise_for_status()
         return resp.json().get("hits", {}).get("hits", [])
 
+    def search_newest(
+        self,
+        index_pattern: str,
+        query: dict[str, Any],
+        limit: int,
+        page_size: int = 1000,
+    ) -> list[dict[str, Any]]:
+        """Reads the newest `limit` docs page by page (scroll) and returns them oldest first."""
+        body = {
+            "query": query,
+            "size": min(page_size, limit),
+            "sort": [{"@timestamp": "desc"}],
+        }
+        resp = self.client.post(
+            f"/{index_pattern}/_search", params={"scroll": "1m"}, json=body
+        )
+        if resp.status_code == 404:
+            return []
+        resp.raise_for_status()
+        data = resp.json()
+        scroll_id = data.get("_scroll_id")
+        hits: list[dict[str, Any]] = []
+        try:
+            page = data.get("hits", {}).get("hits", [])
+            while page:
+                hits.extend(page)
+                if len(hits) >= limit or not scroll_id:
+                    break
+                resp = self.client.post(
+                    "/_search/scroll", json={"scroll": "1m", "scroll_id": scroll_id}
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                scroll_id = data.get("_scroll_id") or scroll_id
+                page = data.get("hits", {}).get("hits", [])
+        finally:
+            if scroll_id:
+                try:
+                    self.client.request(
+                        "DELETE", "/_search/scroll", json={"scroll_id": scroll_id}
+                    )
+                except httpx.HTTPError:
+                    pass  # The scroll context expires by itself after 1m.
+        return hits[:limit][::-1]
+
     def count(self, index_pattern: str, query: dict[str, Any] | None = None) -> int:
         body = {"query": query} if query else {}
         resp = self.client.post(f"/{index_pattern}/_count", json=body)
